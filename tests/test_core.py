@@ -920,6 +920,9 @@ CONSTRUCT_WORDS = {
     "[[ a -nt -b ]]": [("test_operand", "a", True), ("test_operand", "-b", True)],
     "[[ -foo == -y ]]": [("test_operand", "-foo", True), ("test_pattern", "-y", True)],
     "[[ - -nt x ]]": [("test_operand", "-", True), ("test_operand", "x", True)],
+    "[[ + -nt x ]]": [("test_operand", "+", True), ("test_operand", "x", True)],
+    "[[ -- -nt x ]]": [("test_operand", "--", True), ("test_operand", "x", True)],
+    "[[ x =~ ($'a\\'b') ]]": [("test_operand", "x", True), ("test_regex", "(a'b)", False)],
     "[[ x =~ (<a>) ]]": [("test_operand", "x", True), ("test_regex", "(<a>)", False)],
     "[[ x =~ ((<)|b) ]]": [("test_operand", "x", True), ("test_regex", "((<)|b)", False)],
     "[[ -f x ]]": [("test_operand", "x", True)],
@@ -980,6 +983,13 @@ def test_heredoc_body_starts_after_the_line_its_operator_is_on(command):
     assert bodies[0] == "hello\n", (command, bodies)
     feeds = [r.feed for r in walked.redirects if r.kind == "heredoc_redirect"]
     assert feeds[0].kind == "unknown" or feeds[0].value == "hello\n", (command, feeds)
+
+
+def test_heredoc_body_after_a_comment_ending_in_a_backslash():
+    # bash 5.3 feeds `\n`: a backslash in a comment escapes nothing, so the line ends at the
+    # newline after it. The tree is untrusted for the backslash-newline either way.
+    found = bashwalker.walk(": <<E # x\\\n\nE").construct_words
+    assert [c.word.text for c in found if c.role == "heredoc_body"] == ["\n"]
 
 
 def test_construct_words_from_the_issue_are_literal():

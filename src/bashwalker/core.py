@@ -1090,6 +1090,16 @@ _ONE_LINE_KINDS = frozenset((
 ))
 
 
+def _in_comment(root: tree_sitter.Node, i: int) -> bool:
+    """Whether byte ``i`` is in a comment (a backslash ending one escapes nothing)."""
+    node = root.descendant_for_byte_range(i, i + 1)
+    while node is not None:
+        if node.type == "comment":
+            return True
+        node = node.parent
+    return False
+
+
 def _heredoc_start(redirect: tree_sitter.Node, source: bytes) -> int | None:
     """Where bash starts reading a here-doc's body: after the newline that ends the
     operator's command line (a here-doc before `|` or `&&` and a line break too). A
@@ -1111,7 +1121,7 @@ def _heredoc_start(redirect: tree_sitter.Node, source: bytes) -> int | None:
                     inside = inside.parent
                 if word is not None:
                     newline = source.find(b"\n", max(word.end_byte, newline + 1))
-                elif _escaped(source, newline):
+                elif _escaped(source, newline) and not _in_comment(root, newline - 1):
                     newline = source.find(b"\n", newline + 1)
                 else:
                     return newline + 1
@@ -1681,8 +1691,9 @@ _TEST_BINARY = frozenset(("-nt", "-ot", "-ef", "-eq", "-ne", "-lt", "-le", "-gt"
 # The tokens bash ends a word at in `[[ … ]]`; any other leaf is (a piece of) a word.
 _TEST_TOKENS = ("(", ")", "&&", "||", "<", ">")
 # The anonymous leaves the grammar gives that bash reads as words (`!`, the operators, and
-# the `-` and `~` of `[[ - -nt x ]]`, which the grammar takes for prefix operators).
-_TEST_WORD_LEAVES = ("!", "==", "=", "!=", "=~", "-", "~")
+# the `-`, `+`, `~`, `--` and `++` of `[[ - -nt x ]]`, which the grammar takes for prefix
+# operators).
+_TEST_WORD_LEAVES = ("!", "==", "=", "!=", "=~", "-", "+", "~", "--", "++")
 
 
 class _TestSyntax(Exception):
@@ -1888,11 +1899,13 @@ def _regex_unproven(text: str) -> bool:
     while i < len(text):
         c = text[i]
         if c == "\\" and quote != "'":
-            i += 2
+            i += 2  # also in `$'…'`, which `quote` marks as "$"
             continue
         if quote:
-            if c == quote:
+            if c == quote or (quote == "$" and c == "'"):
                 quote = ""
+        elif c == "$" and text[i + 1 : i + 2] == "'":
+            quote, i = "$", i + 1
         elif c in "'\"":
             quote = c
         elif c == "(":

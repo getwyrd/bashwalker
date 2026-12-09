@@ -8,6 +8,7 @@ worst case (``unknown`` stdin, a non-literal word, an untrusted tree, ``ParseRef
 from __future__ import annotations
 
 import itertools
+import os
 import shutil
 import subprocess
 import time
@@ -1568,7 +1569,7 @@ def test_literal_heredoc_feed_keeps_leading_blank_space(line):
 def test_literal_heredoc_feed_is_what_bash_sends(line):
     run = subprocess.run(
         [shutil.which("bash"), "--norc", "--noprofile", "-c", line],
-        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, stdin=subprocess.DEVNULL,
+        env={"PATH": os.environ.get("PATH", ""), "LC_ALL": "C"}, stdin=subprocess.DEVNULL,
         capture_output=True, timeout=10,
     )
     assert run.returncode == 0, run.stderr

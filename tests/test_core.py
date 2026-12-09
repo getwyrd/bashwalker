@@ -707,6 +707,12 @@ def test_prefix_before_words_that_may_expand_to_nothing_is_standalone():
         assert roles(command) == [("PATH", "standalone")], command
     assert roles("LD_PRELOAD=/tmp/x.so $e") == [("LD_PRELOAD", "standalone")]
     assert roles("A=1 B=2 $e") == [("A", "standalone"), ("B", "standalone")]
+    # The walk's list and the invocation's list hold the same records.
+    walked = bashwalker.walk("A=1 B=$(x) C=3 $e")
+    (invocation,) = [i for i in walked.invocations if i.assignments]
+    assert len(walked.assignments) == 3
+    assert all(a is b for a, b in zip(walked.assignments, invocation.assignments, strict=True))
+    assert {a.role for a in walked.assignments} == {"standalone"}
     walked = bashwalker.walk("PATH=/tmp/x $(true)")
     assert [(a.name, a.role) for a in walked.assignments] == [("PATH", "standalone")]
     assert not walked.untrusted

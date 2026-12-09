@@ -1200,12 +1200,12 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
         # one-command prefix proven; otherwise report the worst case, standalone. The
         # command a non-literal word may run is unknown anyway, so it may get any
         # environment.
+        # One pass over each list, so a line of many prefixes stays linear (Rule 5).
+        swapped = {}
         for i, record in enumerate(assignments[: len(prefix)]):
-            standalone = replace(record, role="standalone")
-            assignments[i] = standalone
-            walker.layer.assignments = [
-                standalone if a is record else a for a in walker.layer.assignments
-            ]
+            if record is not None:
+                assignments[i] = swapped[id(record)] = replace(record, role="standalone")
+        walker.layer.assignments = [swapped.get(id(a), a) for a in walker.layer.assignments]
     walker.layer.words.extend(words)
     # `command export 'PATH=x'`, `"export" 'PATH=x'` and `builtin unset …` are the
     # builtins themselves, which the grammar parses as an ordinary command: look through

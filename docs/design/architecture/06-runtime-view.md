@@ -36,9 +36,10 @@ sequenceDiagram
 ```
 
 The caller reads `walked.untrusted` first. An empty tuple means the tree is trusted and the
-facts hold, apart from the known gap in §14.9 with its open issue (#28); a caller that must
-not rely on it treats an assignment before a substitution with no command as the worst case
-itself. Otherwise the caller treats the whole line
+facts hold. An assignment's `standalone` role means it may stay in the shell: it is also
+reported for an assignment before command words that may all expand to nothing
+(`PATH=x $(true)`, where bash runs no command), and `prefix` only when a literal word proves
+a command runs. Otherwise the caller treats the whole line
 as the worst case for its rules. For example, an interactive shell asks for confirmation, and an agent's guard blocks.
 
 ## 6.2 Other important paths

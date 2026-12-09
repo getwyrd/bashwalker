@@ -145,7 +145,9 @@ class Word:
 @dataclass(frozen=True)
 class Assignment:
     """One ``variable_assignment`` node. ``role`` is ``prefix`` (``VAR=x cmd``),
-    ``declaration`` (inside ``export``/``declare``/…) or ``standalone``."""
+    ``declaration`` (inside ``export``/``declare``/…) or ``standalone``. An assignment
+    before a command is ``prefix`` only when the command has a literal word; before words
+    that may all expand to nothing (``VAR=x $(true)``) it is ``standalone``."""
 
     name: str
     value: Word | None
@@ -1205,6 +1207,19 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
         words.append(make_word(walker.span(start, end)))
     if kind == "command" and not has_name:
         words.insert(0, Word(text="", literal=False, source=""))
+    if kind == "command" and has_name and not any(w.literal for w in words):
+        # Words that are all non-literal may expand to nothing (`PATH=x $(true)`, `"$@"`,
+        # a glob under nullglob): bash then runs no command and keeps the assignment in
+        # the shell. A literal word always gives a command name, so only then is a
+        # one-command prefix proven; otherwise report the worst case, standalone. The
+        # command a non-literal word may run is unknown anyway, so it may get any
+        # environment.
+        # One pass over each list, so a line of many prefixes stays linear (Rule 5).
+        swapped = {}
+        for i, record in enumerate(assignments[: len(prefix)]):
+            if record is not None:
+                assignments[i] = swapped[id(record)] = replace(record, role="standalone")
+        walker.layer.assignments = [swapped.get(id(a), a) for a in walker.layer.assignments]
     walker.layer.words.extend(words)
     # `command export 'PATH=x'`, `"export" 'PATH=x'` and `builtin unset …` are the
     # builtins themselves, which the grammar parses as an ordinary command: look through

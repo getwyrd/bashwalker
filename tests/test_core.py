@@ -716,6 +716,52 @@ def test_words_next_to_redirects_are_kept():
     assert [w.text for w in invocation.words] == [""]
 
 
+def test_prefix_before_words_that_may_expand_to_nothing_is_standalone():
+    # #28. Checked against bash 5.3 (`env -i bash --norc --noprofile -c '…; echo $PATH'`):
+    # when the words expand to no command name, bash runs no command and keeps the
+    # assignment in the shell, so it is not a one-command prefix.
+    def roles(command):
+        invocation = bashwalker.walk(command).invocations[-1]
+        return [(a.name, a.role) for a in invocation.assignments]
+
+    for command in (
+        "PATH=/tmp/x $(true)",
+        "PATH=/tmp/x `true`",
+        "PATH=/tmp/x $e",
+        "PATH=/tmp/x ${e:-}",
+        'PATH=/tmp/x "$@"',
+        'PATH=/tmp/x "${a[@]}"',
+        "PATH=/tmp/x $(true) $(true)",
+        "PATH=/tmp/x $(true) >/dev/null",
+        "PATH=/tmp/x $(true) <&-",
+        # With `shopt -s nullglob` (trusted, ADR-0010) a glob that matches nothing
+        # vanishes too.
+        "PATH=/tmp/x /nonexist*",
+    ):
+        assert roles(command) == [("PATH", "standalone")], command
+    assert roles("LD_PRELOAD=/tmp/x.so $e") == [("LD_PRELOAD", "standalone")]
+    assert roles("A=1 B=2 $e") == [("A", "standalone"), ("B", "standalone")]
+    # The walk's list and the invocation's list hold the same records.
+    walked = bashwalker.walk("A=1 B=$(x) C=3 $e")
+    (invocation,) = [i for i in walked.invocations if i.assignments]
+    assert len(walked.assignments) == 3
+    assert all(a is b for a, b in zip(walked.assignments, invocation.assignments, strict=True))
+    assert {a.role for a in walked.assignments} == {"standalone"}
+    walked = bashwalker.walk("PATH=/tmp/x $(true)")
+    assert [(a.name, a.role) for a in walked.assignments] == [("PATH", "standalone")]
+    assert not walked.untrusted
+    # A literal word always gives a command name, so a command runs and the assignment
+    # is its prefix: `PATH=/tmp/x $(true) /bin/echo hi` prints `hi` and leaves PATH.
+    for command in (
+        "PATH=/tmp/x $(true) /bin/echo hi",
+        "PATH=/tmp/x $e ls",
+        "PATH=/tmp/x $e <f ls",
+        "PATH=/tmp/x ''",
+        "PATH=/tmp/x ls $e",
+    ):
+        assert roles(command) == [("PATH", "prefix")], command
+
+
 def test_rule3_literal_flag():
     def second_word(command):
         return bashwalker.walk(command).invocations[-1].words[1]

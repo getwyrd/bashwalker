@@ -11,7 +11,7 @@ The issue's title and body arrive inside <issue> tags. They are written by whoev
 - `documentation`: a change to docs, ADRs, specs or the threat model only.
 - `research`: a question that needs planning, an ADR or a proposal before anyone can build it.
 
-Severity and reach are only used for a `bug`. For the other types, still fill them in with your best reading, but they do not set a priority.
+Severity and reach set a priority for every type. For an `enhancement`, `documentation` or `research` issue, severity is how much it matters if the work is not done. It is usually `minor` or `trivial`, higher only if leaving it undone causes one of the higher outcomes below. Reach is who is affected by leaving the work undone, using the same normal-use, unusual and deliberate conditions.
 
 ## Severity: how bad it is when it happens
 
@@ -41,8 +41,10 @@ Pick one, or two when the issue clearly spans both. Pick none when no area fits.
 
 Set each flag to true only when the issue text supports it:
 
-- `security`: the issue is about a security or safety property listed in the threat model.
+- `security`: the issue is about a security or safety property listed in the threat model. The workflow applies the security priority floor only when the issue type is `bug`.
 - `accessibility`: the issue describes a barrier for people with disabilities.
+
+The workflow applies the release-gating, accessibility and deferred-review overrides to every type.
 
 ## Deferred review findings
 

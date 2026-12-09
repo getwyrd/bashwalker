@@ -25,6 +25,12 @@ section 4 adds what an automated triager may and may not do.
 
 ### 1. Labels describing the issue
 
+Severity and reach apply to every type. For an `enhancement`, `documentation` or
+`research` issue, severity is how much it matters if the work is not done. It is
+usually `minor` or `trivial`, and higher only if leaving it undone causes one of the
+higher outcomes below. Reach is how many users that absence affects, using the same
+normal-use, unusual and deliberate conditions.
+
 **Severity: how bad it is when it happens**
 
 | Label | Meaning |
@@ -82,18 +88,18 @@ policy depends on; any other wrong fact that looks proven counts as "a safety ch
 - **P2:** next milestone, or whenever it fits.
 - **P3:** backlog; may be closed if it sits for a long time.
 
-The labels are `priority:P0` to `priority:P3`. Severity and reach set a priority only for a
-`bug`; other types are prioritized by the maintainer.
+The labels are `priority:P0` to `priority:P3`. The same table applies to every issue type.
 
 ### 3. Overrides
 
 - **Security or safety bugs get at least P1, even when `reach:adversarial`.** bashwalker's
   main threat is an adversary who writes the command line (threat model §14.3), so an
   attacker-only misread is the case that matters most, as in nl-shell.
-- **`release-gating` means at least P1**, whatever the table says.
-- **`accessibility` barriers get at least P2.**
+  This override does not apply to enhancements, documentation or research.
+- **`release-gating` means at least P1** for every type, whatever the table says.
+- **`accessibility` barriers get at least P2** for every type.
 - **Deferred review findings** keep the review's priority, unless the triager can show the
-  PR changed the impact.
+  PR changed the impact. This applies to every type.
 - **When unsure, leave the priority off.** If the triager can't place severity or reach,
   they set `needs-triage` and say what is missing. Never guess a lower priority.
 

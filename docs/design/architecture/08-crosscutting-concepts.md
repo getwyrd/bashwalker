@@ -45,7 +45,7 @@ is enough to make the whole tree untrusted. The reasons come from two places:
   walker cannot prove bash splits the same way: a comparison side not between blanks
   (`"b"|c`, a newline or comment after the operator), a token the grammar reads where
   bash does not end a word, or a word holding an unquoted blank or operator character; in
-  a regex only a blank, `;`, `&`, or a `<` or `>` outside its parentheses counts, and
+  a regex only a blank, `;`, `&`, or a `<` or `>` outside its parentheses and `${…}` counts, and
   parentheses bash does not pair make it unproven too).
 
 So `untrusted_features()` alone is not a full trust verdict (§3.2).

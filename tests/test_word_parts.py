@@ -361,10 +361,12 @@ def test_literal_parts_appear_in_what_bash_makes(tmp_path):
             fields = _bash_fields(tmp_path, source, values, options)
             if fields is None:
                 continue  # bash refused the word (`${x:?}`-like errors, bad substitution)
-            if source.count("{") == 1 and "{,}" in source and len(fields) % 2 == 0:
+            half = len(fields) // 2
+            if source.count("{") == 1 and "{,}" in source and fields[:half] == fields[half:]:
                 # `{,}` makes two words alike, which bash expands alike: each half of the
-                # fields holds the literal parts (`parent/**{,}/leaf`, #73).
-                fields = fields[: len(fields) // 2]
+                # fields holds the literal parts (`parent/**{,}/leaf`, #73). A quoted
+                # `{,}` makes no two halves alike to drop (`$x'{,}'` with `x='a b'`).
+                fields = fields[:half]
             joined = "".join(fields)
             at = 0
             for text in literals:

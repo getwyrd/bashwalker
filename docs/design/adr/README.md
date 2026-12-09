@@ -65,17 +65,22 @@ frontmatter, and both sides of every supersession agree. Run
 
 ## ADR candidates
 
-None at the moment: the decisions that were settled elsewhere are now ADR-0006 to ADR-0010.
-Support for several bash versions is draft proposal 0001.
+The walker's own decisions are ADR-0006 to ADR-0010. Support for several bash versions is
+draft proposal 0001, not a candidate. These are settled in other places today:
 
 | Candidate | Where it is decided now | Why it will need an ADR |
 |-----------|-------------------------|-------------------------|
+| Python 3.11 is the oldest supported Python | Architecture §2.1, `requires-python` in `pyproject.toml`, the `python-3-11` CI job | Raising it breaks callers that embed bashwalker on an older Python |
+| How a release reaches PyPI: run by hand from `main`, approved on the `pypi` environment, trusted publishing, build-provenance attestations | Architecture §7.1, `.github/workflows/release.yml`, threat model §14.2 | It is a trust boundary; changing it changes what a caller's `gh attestation verify` proves |
+| What a stable API promises across releases | SECURITY.md ("until a format or interface is marked stable"), architecture §9 (1.0, **[OPEN]**) | Callers pin exactly today; a stability promise is what would let them move a pin without rereading every change |
 
 ## Why not ...?
 
 - **Why not ask bash itself?** bashwalker runs in the caller's process on every line, with
   no subprocess (architecture §2.1). `bash -n` checks syntax but gives no tree. bash is the
   oracle in the differential test instead (ADR-0006).
+- **Why not shfmt's parser?** It is a Go program, so every line would cost a subprocess, and
+  it disagrees with bash too. It is an oracle in the differential test instead (ADR-0006).
 - **Why not return allowed or blocked?** Callers need different rules from the same facts
   (ADR-0007).
 - **Why not prove a variable numeric from an earlier assignment?** That was v0.1.0's

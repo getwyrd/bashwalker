@@ -74,9 +74,9 @@ must honour → spec. A description of how the system works now → architecture
 
 ## Reading order for newcomers
 
-<!-- Adjust this list once the documents exist; wyrd's is in its design/README.md. -->
-
 1. [`architecture/01-introduction-and-goals.md`](architecture/01-introduction-and-goals.md) — what this is and why.
 2. [`architecture/05-building-block-view.md`](architecture/05-building-block-view.md) — the components.
-3. [`adr/`](adr/README.md) — skim the index; the early ADRs are the fastest way to the *why*.
-4. [`architecture/09-build-order-and-roadmap.md`](architecture/09-build-order-and-roadmap.md) — where to start contributing.
+3. [`architecture/08-crosscutting-concepts.md`](architecture/08-crosscutting-concepts.md) — the rules every fact rests on.
+4. [`adr/`](adr/README.md) — skim the index; ADR-0006 to ADR-0010 are the walker's own decisions.
+5. [`architecture/14-threat-model.md`](architecture/14-threat-model.md) — what the walker must withstand.
+6. [`architecture/09-build-order-and-roadmap.md`](architecture/09-build-order-and-roadmap.md) — where to start contributing.

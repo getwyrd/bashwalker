@@ -1191,6 +1191,10 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
             note("backtick in an unquoted here-doc body")
         if not node.is_named and node.type == "<<-":
             note("here-doc with <<-")
+        if (node.type == "negated_command" and node.parent is not None
+                and node.parent.type == "pipeline" and node.prev_sibling is not None):
+            # bash takes `!` only where a pipeline starts: `a | ! b` is a syntax error.
+            note("`!` after a pipe")
         if node.type == "word" and re.search(rb"(?<!\\)[ \t\n]", node.text):
             # An unquoted word cannot hold unescaped whitespace: the grammar read two
             # words as one (`inside [ ]` gives the single word "[ ]").
@@ -1718,8 +1722,8 @@ def _test_operands(
     stack = list(node.children)  # iterative
     while stack:
         n = stack.pop()
-        if n.type in _TEST_EXPRESSIONS:
-            stack.extend(n.children)
+        if n.type in _TEST_EXPRESSIONS or n.type == "postfix_expression":
+            stack.extend(n.children)  # `== --` in `[[ -- == -- ]]` is a postfix one
         elif n.type == "comment":
             # `[[ a == # c` then a line break: bash finds no word after `==`. A comment
             # anywhere in a test is not proven, so the tree is untrusted.
@@ -1924,8 +1928,8 @@ def _regex_unproven(text: str) -> bool:
                         inner = ""
                 elif text[i] in "'\"":
                     inner = text[i]  # a quoted brace does not count (`${v:-"{"}`)
-                elif text[i] == "{":
-                    braces += 1
+                elif text[i] == "$" and text[i + 1 : i + 2] == "{":
+                    braces, i = braces + 1, i + 1  # only `${` nests (`${v:-[{]}` is one)
                 elif text[i] == "}":
                     braces -= 1
                 i += 1
@@ -2532,6 +2536,10 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
         start=node.start_byte,
     )
     if arguments:
+        if not all(_metachar_or_edge(walker.source, a - 1) and _metachar_or_edge(walker.source, b)
+                   for a, b in arguments):
+            # `<<E a<CR>b`: one word to bash, two pieces in the tree.
+            walker.note_untrusted("here-doc argument the parser split where bash does not")
         walker.operands[id(record)] = [(a, b) for a, b in arguments]
     walker.layer.redirects.append(record)
     return [record, *nested]

@@ -96,6 +96,9 @@ UNTRUSTED = {
     "[[ x =~ a(('(' ]]": "[[ ]] comparison side the walker cannot split",  # bash: no `)`
     "[[ x =~ $${v:-<} ]]": "[[ ]] comparison side the walker cannot split",  # `$$`, then `<`
     "[[ x =~ $[ ]]": "[[ ]] comparison side the walker cannot split",
+    "printf '[%s]' <<E a\rb\nhello\nE": "here-doc argument the parser split",
+    "cat | ! :": "`!` after a pipe",  # bash 5.3: syntax error near `!`
+    "cat <<E | ! : \"a\nb\"\nhello\nE": "`!` after a pipe",
     # Construct words the grammar splits where bash does not (#58; bash 5.3 reads one word).
     "case 'a|b' in a\\|b) :;; esac": "construct word the parser split",
     "[[ x == a\\|b ]]": "[[ ]] test the walker cannot split into words",
@@ -928,6 +931,8 @@ CONSTRUCT_WORDS = {
     "[[ x =~ ($'a$b'c) ]]": [("test_operand", "x", True), ("test_regex", "(a$bc)", False)],
     "[[ x =~ ${v:-<} ]]": [("test_operand", "x", True), ("test_regex", "${v:-<}", False)],
     "[[ x =~ ${v:-\"{\"} ]]": [("test_operand", "x", True), ("test_regex", "${v:-{}", False)],
+    "[[ x =~ ${v:-[{]} ]]": [("test_operand", "x", True), ("test_regex", "${v:-[{]}", False)],
+    "[[ -- == -- ]]": [("test_operand", "--", True), ("test_pattern", "--", True)],
     "[[ x =~ (${v}<) ]]": [("test_operand", "x", True), ("test_regex", "(${v}<)", False)],
     "[[ x =~ (<a>) ]]": [("test_operand", "x", True), ("test_regex", "(<a>)", False)],
     "[[ x =~ ((<)|b) ]]": [("test_operand", "x", True), ("test_regex", "((<)|b)", False)],

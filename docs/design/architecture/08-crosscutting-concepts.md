@@ -28,7 +28,8 @@ is enough to make the whole tree untrusted. The reasons come from two places:
   bash: after `|` or `&&` and a line break, or ended on a line that is not exactly the
   delimiter; bash starts the body after the newline that ends the operator's command
   line, which is not one inside a word or a substitution on that line, nor an escaped
-  one: `: <<E "a⏎b"` reads it after `b"`, #74), backtick forms the grammar merges, words read across
+  one: `: <<E "a⏎b"` reads it after `b"`, #74), backtick forms the grammar merges, a
+  `!` after a pipe (`a | ! b`, a bash syntax error), words read across
   whitespace, and the other parser-level forms in §14.5.
 - `walk()` adds the reasons that need the whole walk: arithmetic (below), a variable bash
   runs as code (`PS4`, `PROMPT_COMMAND`, …), an option that changes how bash reads the

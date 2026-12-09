@@ -91,11 +91,11 @@ PR number from the payload and posts a fixed comment. A change that adds an
 - **Coprocesses are flagged.** A `coproc` where bash reserves the word (first in a command,
   or after a reserved `time`) gives a non-empty `Walk.untrusted` (#26).
 - **Bounded work.** Input over the size cap is refused before it is parsed; the walk has a
-  node budget and a depth limit. Work the node budget does not count does not grow with
-  the square of the line: a simple command never rereads the records earlier commands
-  put in the walk's assignment list. Nested `declare -p` commands each reread their own
-  substitutions' records, so that work is bounded by the records times the depth limit
-  (#76).
+  node budget and a depth limit. Updates to the walk's assignment list, which the node
+  budget does not count, never reread the records earlier commands put there (a prefix
+  made `standalone`, a `declare -p` dropping its records). Nested `declare -p` commands
+  each reread their own substitutions' records, so that work is bounded by the records
+  times the depth limit (#76).
 
 "bash" here means the supported releases, today bash 5.1, 5.2 and 5.3 (the ones the
 differential test runs on).

@@ -23,8 +23,9 @@ that has already run other lines, they do not hold.
 - Rule 2 (``walk``): every named node is visited exactly once, and every ``command``,
   ``declaration_command`` and ``unset_command`` gives exactly one invocation. Both are
   checked against the tree on every walk; a miss is a ``ParseRefused``.
-- Rule 3 (``Stdin``, ``lex_word``): stdin sources and the literal flag are proven only
-  through the forms listed there; anything else is ``unknown`` / not literal.
+- Rule 3 (``Stdin``, ``lex_word``, ``word_parts``): stdin sources, the literal flag and a
+  word's literal parts are proven only through the forms listed there; anything else is
+  ``unknown`` / not literal / unresolved.
 - Rule 5 (``Limits``): input over ``max_input_bytes`` is refused before it is parsed, and
   the walk has a total-work budget (``max_work`` nodes, ``max_depth`` levels).
 """
@@ -133,13 +134,48 @@ UNKNOWN = Stdin("unknown")
 
 
 @dataclass(frozen=True)
+class WordPart:
+    """One part of a word, in order (``word_parts``): a proven literal fragment or a part
+    the walker leaves unresolved.
+
+    A literal part (``literal`` True) is text bash copies verbatim from the source into
+    what it makes of the word: ``text`` is that text after quote removal. Nothing bash
+    expands, substitutes or decodes is literal, so ``text`` is never a variable name,
+    the text of a nested command or a decoded escape. An unresolved part has ``text``
+    None: an expansion, a substitution, ``$'…'``, ``$"…"``, a glob, a bracket expression,
+    a brace expression, a tilde-prefix, a line continuation, or a rest of the word the
+    walker does not follow.
+
+    ``source`` is the part as written, quote marks included (the parts' sources join to
+    the word's source). ``quoting`` is how it is written: ``unquoted``, ``single``,
+    ``double``, ``ansi-c`` (``$'…'``) or ``locale`` (``$"…"``). An unresolved part that is
+    ``unquoted`` may give text that bash then splits and pathname-expands.
+
+    Literal parts are not a final word. Bash may split the word at what an unquoted
+    unresolved part gives, brace expansion may make several words of it, and pathname
+    expansion may replace it with the file names that match it, or remove it
+    (``nullglob``). None of these splits or changes a literal part's text: joined, the
+    words bash makes of it hold every literal part, in order, except that under
+    ``nocaseglob`` a matching file name may differ from it in case.
+    """
+
+    text: str | None
+    literal: bool
+    source: str
+    quoting: str
+
+
+@dataclass(frozen=True)
 class Word:
     """One shell word: ``text`` after quote removal, ``literal`` when bash would expand
-    nothing in it (Rule 3), ``source`` as written."""
+    nothing in it (Rule 3), ``source`` as written. ``parts`` are its literal fragments
+    and unresolved parts (``WordPart``), or None for a word the walker builds itself
+    rather than from its source; a caller treats None as one unresolved part."""
 
     text: str
     literal: bool
     source: str
+    parts: tuple[WordPart, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -311,7 +347,341 @@ def lex_word(source: str) -> tuple[str, frozenset[str]]:
 
 def make_word(source: str) -> Word:
     text, causes = lex_word(source)
-    return Word(text=text, literal=not causes, source=source)
+    return Word(text=text, literal=not causes, source=source, parts=word_parts(source))
+
+
+# --- word parts (#56) ----------------------------------------------------------------
+
+_PARAMETER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-]")
+# Characters that end a tilde-prefix the scanner reads as one part (bash ends it at `/`,
+# or `:` in an assignment; anything else special is read on its own).
+_TILDE_STOP = frozenset("/:\\'\"$`*?[]{}()<>;&| \t\n~=")
+_MAX_NESTING = 50
+_BRACKET_OPENS = frozenset("[$`~<>")
+_BRACKET_CLOSES = frozenset("]$`~<>")
+_BRACE_JOINS = frozenset("$`~=:\\")
+_NAME_EXPANSION = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _quoted_end(s: str, j: int, depth: int) -> int | None:
+    """The index after the ``"`` that closes a double-quoted string whose text starts at
+    ``j``, skipping nested expansions; None when the scanner does not follow it."""
+    n = len(s)
+    while j < n:
+        c = s[j]
+        if c == "\\":
+            j += 2
+        elif c == '"':
+            return j + 1
+        elif c in "$`":
+            end = _expansion_end(s, j, depth + 1)
+            if end is None and c == "$" and s[j + 1 : j + 2] not in ("(", "{", "["):
+                end = j + 1  # a lone `$`
+            if end is None:
+                return None
+            j = end
+        else:
+            j += 1
+    return None
+
+
+def _nested_end(s: str, j: int, closer: str, depth: int) -> int | None:
+    """The index after the ``closer`` that ends ``${``, ``$(``, ``$[``, ``<(`` or ``>(``
+    whose text starts at ``j``. None for any form whose end the scanner does not prove:
+    quotes inside ``${…}`` or ``$[…]``, a comment, a here-doc or a ``case`` (whose
+    patterns hold unbalanced ``)``) inside ``$(…)``, a stray ``{`` inside ``${…}``."""
+    if depth > _MAX_NESTING:
+        return None
+    command = closer == ")"
+    opener = {")": "(", "]": "[", "}": None}[closer]
+    level = 0
+    n = len(s)
+    start = j
+    while j < n:
+        c = s[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == closer and level == 0:
+            if command and re.search(r"\bcase\b", s[start:j]):
+                return None
+            return j + 1
+        if c in "'\"":
+            if not command:
+                return None
+            end = s.find("'", j + 1) + 1 if c == "'" else _quoted_end(s, j + 1, depth)
+            if not end:
+                return None
+            j = end
+            continue
+        if c in "$`" or (command and c in "<>" and s[j + 1 : j + 2] == "("):
+            if command and s.startswith("<<", j):
+                return None
+            end = _expansion_end(s, j, depth + 1)
+            if end is None:
+                if c == "$" and s[j + 1 : j + 2] not in ("(", "{", "[", "'", '"'):
+                    j += 1  # a lone `$`
+                    continue
+                return None
+            j = end
+            continue
+        if command and (c == "#" or s.startswith("<<", j)):
+            return None
+        if c == "{" and opener is None:
+            return None
+        if c == opener:
+            level += 1
+        elif c == closer:
+            level -= 1
+        j += 1
+    return None
+
+
+def _expansion_end(s: str, i: int, depth: int = 0) -> int | None:
+    """The index after the expansion or substitution starting at ``s[i]`` (``$``, a
+    backtick, or ``<(``/``>(``); None when the scanner does not prove where it ends, or
+    for a ``$`` that starts none."""
+    if depth > _MAX_NESTING:
+        return None
+    c = s[i]
+    if c == "`":
+        j = i + 1
+        while j < len(s):
+            if s[j] == "\\":
+                j += 2
+            elif s[j] == "`":
+                return j + 1
+            elif s[j] in "'\"":
+                return None  # how quotes nest in backticks is not followed
+            else:
+                j += 1
+        return None
+    after = s[i + 1 : i + 2]
+    if c in "<>":
+        return _nested_end(s, i + 2, ")", depth) if after == "(" else None
+    if after == "{":
+        return _nested_end(s, i + 2, "}", depth)
+    if after == "(":
+        return _nested_end(s, i + 2, ")", depth)
+    if after == "[":
+        return _nested_end(s, i + 2, "]", depth)
+    match = _PARAMETER.match(s, i + 1)
+    return match.end() if match else None
+
+
+def word_parts(source: str) -> tuple[WordPart, ...]:
+    """Split ``source``, one word as written, into its literal fragments and unresolved
+    parts (``WordPart``), in order. Executes nothing and reads no shell state.
+
+    A part is unresolved when ``lex_word`` would give one of its causes for it, so a word
+    is literal exactly when all its parts are. Two more rules keep a literal part's text
+    in what bash makes of the word:
+    - a bracket expression matches one character, so the text in it is not output. An
+      unquoted expansion may give a ``[`` or ``]`` (``a='[' b=']'; echo ${a}mid${b}``
+      prints ``m``), so everything from the first unquoted ``[`` or unquoted unresolved
+      part to the last unquoted ``]`` or unquoted unresolved part after it is one
+      unresolved part;
+    - where the scanner does not prove where a part ends (an unclosed quote, a ``case``
+      or comment in ``$(…)``, quotes in ``${…}`` or backticks, a stray ``(`` or
+      metacharacter), the rest of the word is one unresolved part.
+    """
+    # Segments: [start, end, text or None, quoting, opens a bracket, closes a bracket].
+    segs: list[list] = []
+    n = len(source)
+
+    def add(start, end, text, quoting, opens=False, closes=False):
+        segs.append([start, end, text, quoting, opens, closes])
+
+    i = 0
+    while i < n:
+        c = source[i]
+        nxt = source[i + 1 : i + 2]
+        if c == "\\":
+            if nxt == "\n":
+                add(i, i + 2, None, "unquoted")
+            elif nxt:
+                add(i, i + 2, nxt, "unquoted")
+            else:
+                add(i, i + 1, c, "unquoted")
+            i += 2
+            continue
+        if c == "'":
+            end = source.find("'", i + 1)
+            if end < 0:
+                break
+            add(i, end + 1, source[i + 1 : end], "single")
+            i = end + 1
+            continue
+        if c == '"':
+            first = len(segs)
+            j = i + 1
+            while j < n and source[j] != '"':
+                d = source[j]
+                if d == "\\" and source[j + 1 : j + 2] in ("$", "`", '"', "\\", "\n"):
+                    after = source[j + 1]
+                    add(j, j + 2, None if after == "\n" else after, "double")
+                    j += 2
+                elif d in "$`":
+                    end = _expansion_end(source, j)
+                    if end is None and d == "$" and source[j + 1 : j + 2] not in ("(", "{", "["):
+                        end = j + 1  # a lone `$`, which lex_word counts as an expansion
+                    if end is None:
+                        break
+                    add(j, end, None, "double")
+                    j = end
+                else:
+                    add(j, j + 1, d, "double")
+                    j += 1
+            if j >= n or source[j] != '"':
+                del segs[first:]
+                break
+            if len(segs) == first:
+                add(i, j + 1, "", "double")
+            else:
+                segs[first][0] = i
+                segs[-1][1] = j + 1
+            i = j + 1
+            continue
+        if c == "$" and nxt == "'":
+            j = i + 2
+            while j < n and source[j] != "'":
+                j += 2 if source[j] == "\\" else 1
+            if j >= n:
+                break
+            add(i, j + 1, None, "ansi-c")
+            i = j + 1
+            continue
+        if c == "$" and nxt == '"':
+            end = _quoted_end(source, i + 2, 0)
+            if end is None:
+                break
+            add(i, end, None, "locale")
+            i = end
+            continue
+        if c in "$`" or (c in "<>" and nxt == "("):
+            end = _expansion_end(source, i)
+            if end is None and c == "$" and nxt not in ("(", "{", "["):
+                add(i, i + 1, None, "unquoted")  # a lone `$` gives itself
+                i += 1
+                continue
+            if end is None:
+                break
+            add(i, end, None, "unquoted", True, True)
+            i = end
+            continue
+        if c == "~" and (i == 0 or source[i - 1] in "=:"):
+            j = i + 1
+            while j < n and source[j] not in _TILDE_STOP:
+                j += 1
+            add(i, j, None, "unquoted", True, True)
+            i = j
+            continue
+        if c == "{":
+            end = _brace_end(source, i + 1)
+            if end is None:
+                break
+            # bash expands braces first and reads the words they make again, so text
+            # around them can join a name (`$y{a,b}c` reads `$yac`), a tilde-prefix
+            # (`~{a,b}c`, `{x,=}~`) or a quoted string (`{a,$}'x'` is `$'x'`).
+            before = segs[-1] if segs else None
+            if _BRACE_JOINS.intersection(source[i:end]) or (
+                before is not None
+                and before[1] == i
+                and before[3] == "unquoted"
+                and before[2] is None
+                and (source[before[0]] == "~" or _NAME_EXPANSION.fullmatch(source[before[0] : i]))
+            ):
+                break
+            # Brace expansion is textual: its words hold `[` or `]` only from its own
+            # text or from an expansion in it.
+            inner = source[i:end]
+            add(i, end, None, "unquoted", bool(_BRACKET_OPENS.intersection(inner)),
+                bool(_BRACKET_CLOSES.intersection(inner)))
+            i = end
+            continue
+        if c in "*?}":
+            add(i, i + 1, None, "unquoted")
+        elif c == "[":
+            add(i, i + 1, None, "unquoted", True)
+        elif c == "]":
+            add(i, i + 1, c, "unquoted", False, True)
+        elif c in "()<>;&| \t\n":
+            # `@(a)` and the like are extglob patterns when the option is on.
+            if c == "(" and segs and segs[-1][1] == i and source[i - 1] in "+@!":
+                i = segs.pop()[0]
+            break
+        else:
+            add(i, i + 1, c, "unquoted")
+        i += 1
+    if i < n:
+        add(i, n, None, "unquoted", True, True)
+
+    # A possible bracket expression, with everything in it, is one unresolved part.
+    opener = next((k for k, seg in enumerate(segs) if seg[4]), None)
+    if opener is not None:
+        closer = max((k for k, seg in enumerate(segs) if seg[5] and k > opener), default=None)
+        if closer is not None:
+            segs[opener : closer + 1] = [
+                [segs[opener][0], segs[closer][1], None, "unquoted", True, True]
+            ]
+
+    # Adjacent literal segments written the same way are one part.
+    merged: list[list] = []
+    for seg in segs:
+        last = merged[-1] if merged else None
+        if last and last[2] is not None and seg[2] is not None and last[3] == seg[3]:
+            last[1] = seg[1]
+            last[2] += seg[2]
+        else:
+            merged.append(list(seg))
+    return tuple(
+        WordPart(text=text, literal=text is not None, source=source[start:end], quoting=quoting)
+        for start, end, text, quoting, _, _ in merged
+    )
+
+
+def _brace_end(s: str, j: int) -> int | None:
+    """The index after the ``}`` that closes a ``{`` whose text starts at ``j``, nested
+    braces counted and quoted text and expansions skipped; None when the scanner does not
+    find it."""
+    level = 0
+    n = len(s)
+    while j < n:
+        c = s[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == "'":
+            end = s.find("'", j + 1)
+            if end < 0:
+                return None
+            j = end + 1
+            continue
+        if c == '"':
+            end = _quoted_end(s, j + 1, 0)
+            if end is None:
+                return None
+            j = end
+            continue
+        if c in "$`" or (c in "<>" and s[j + 1 : j + 2] == "("):
+            end = _expansion_end(s, j)
+            if end is None:
+                if c == "$" and s[j + 1 : j + 2] not in ("(", "{", "[", "'", '"'):
+                    j += 1
+                    continue
+                return None
+            j = end
+            continue
+        if c in "()<>;&| \t\n":
+            return None
+        if c == "{":
+            level += 1
+        elif c == "}":
+            if level == 0:
+                return j + 1
+            level -= 1
+        j += 1
+    return None
 
 
 def _is_relative_target(operator: str, target: Word | None) -> bool:

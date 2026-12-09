@@ -12,9 +12,13 @@ for invocation in walked.invocations:
     print([w.text for w in invocation.words], [w.literal for w in invocation.words])
 # ['cd', '/tmp'] [True, True]
 # ['git', 'push', 'origin', 'HEAD:main'] [True, True, True, True]
+
+word = bashwalker.walk("echo pre${value}post").invocations[0].words[1]
+print([(p.text, p.source) for p in word.parts])
+# [('pre', 'pre'), (None, '${value}'), ('post', 'post')]
 ```
 
-`walk()` parses a line with the pinned tree-sitter-bash grammar and returns one `Invocation` per simple command, including those inside substitutions, functions and here-doc command lines: its words (each marked literal or not), assignments, redirects and where its stdin comes from. `walked.untrusted` names any feature tree-sitter-bash reads differently from bash. A fact that cannot be proven comes back as the worst case (non-literal, `unknown` stdin, an untrusted tree), and a walk that cannot be completed raises `ParseRefused`. bashwalker makes no policy decision: what a command may do is the caller's to judge.
+`walk()` parses a line with the pinned tree-sitter-bash grammar and returns one `Invocation` per simple command, including those inside substitutions, functions and here-doc command lines: its words (each marked literal or not, and split into the literal fragments and unresolved parts of `Word.parts`), assignments, redirects and where its stdin comes from. `walked.untrusted` names any feature tree-sitter-bash reads differently from bash. A fact that cannot be proven comes back as the worst case (non-literal, `unknown` stdin, an untrusted tree), and a walk that cannot be completed raises `ParseRefused`. bashwalker makes no policy decision: what a command may do is the caller's to judge.
 
 The facts are for one line run on its own in a new, non-interactive shell with no startup files and a clean environment, for example `env -i PATH=… LC_ALL=C bash --norc --noprofile -c "$line"` (the exact conditions are in [SECURITY.md](https://github.com/getwyrd/bashwalker/blob/main/SECURITY.md)). In an interactive shell, or one that has already run other lines, they do not hold. `terminal` stdin means the stdin the caller gave that shell.
 

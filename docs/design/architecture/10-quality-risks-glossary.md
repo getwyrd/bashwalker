@@ -41,6 +41,7 @@ tags:
 | **Invocation** | One simple command: words, assignments, redirects, stdin |
 | **Simple command** | A command name and its words, as in bash; `command`, `declaration_command` and `unset_command` nodes |
 | **Literal word** | A word bash would expand nothing in; its text is what bash sees |
+| **Word part** | A `WordPart` of `Word.parts`: a literal fragment, text bash puts in the word as written, or an unresolved part (an expansion, substitution, glob, brace, tilde-prefix or decoded string) that carries no text |
 | **Proven** | Shown to hold for bash through a listed form with a test; anything else is the worst case |
 | **Worst case** | An untrusted tree, a non-literal word, or `unknown` stdin: what a caller must assume |
 | **Untrusted tree** | A walk with at least one reason in `Walk.untrusted`; no fact in it may allow a command |

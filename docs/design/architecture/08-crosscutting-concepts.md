@@ -66,6 +66,48 @@ The test suite fails until its corpus has a line with that kind
 nothing in it: no `$`, backtick, glob, brace, tilde, `$'…'` or `$"…"`. The decoded text is
 what bash would see.
 
+`word_parts()` splits a word as written into `Word.parts` (#56): `WordPart`s in order, each
+a literal fragment or an unresolved part, with its source (the parts' sources join to the
+word's) and its quoting (`unquoted`, `single`, `double`, `ansi-c`, `locale`). A literal
+part's `text` is text bash puts in the word as written. An unresolved part has no text: a
+variable name, a substitution's command text or an escape bash decodes is never given as
+literal. It runs nothing and reads no shell state, and a part is unresolved wherever
+`lex_word()` finds a cause in it, so a word is literal exactly when all its parts are.
+The hard cases:
+- quoting: each quoted string is its own part, its quote marks in the part they open or
+  close; `"pre$x"` is the literal `"pre` and the unresolved `$x"`;
+- `$'…'` and `$"…"` are unresolved: the decoded or translated text is not proven;
+- unquoted `*` and `?` are unresolved. A bracket expression matches one character, so the
+  text in it is not output, and an unquoted expansion may give a `[` or `]`
+  (`a='[' b=']'; echo ${a}mid${b}` prints `m`): everything from the first unquoted `[` or
+  unquoted unresolved part to the last unquoted `]` or unquoted unresolved part after it is
+  one unresolved part;
+- a brace expression is one unresolved part; its alternatives are not split out. bash
+  reads the words brace expansion makes again, so when a brace holds `$`, a backtick, `~`,
+  `=`, `:` or `\`, or follows a `$name` or a tilde-prefix, the rest of the word is
+  unresolved (`$y{a,b}c` reads `$yac`, `{a,$}'x'` is `$'x'`);
+- a tilde-prefix where `lex_word()` finds one (`~user`, `a=~`), or right after a brace,
+  whose empty alternative may leave it at the start of a word (`{,}~/z`), is unresolved,
+  the `/…` after it literal;
+- under `globstar`, `**/` also matches no directory (`parent/**/leaf` gives
+  `parent/leaf`), so a `/` after a `*`, an unquoted expansion or a brace that may give
+  `**` is unresolved;
+- arithmetic, parameter, command and process substitutions are unresolved, their inner
+  text included. Where the scanner does not prove where one ends (quotes in `${…}`, `$[…]`
+  or backticks, a subscript in `${…}`, which may hold a `}` (`${a[foo}bar]}`), a comment,
+  here-doc or `case` in `$(…)`, more than 50 levels of nesting), or meets an unclosed
+  quote, a line continuation (bash removes it first, so `$HO\<newline>ME` is `$HOME`), a
+  stray `(` or a metacharacter, the rest of the word is one unresolved part.
+
+Literal parts are not a final word, and do not prove that any word is left: bash may split
+the word at what an unquoted unresolved part gives, make several words of a brace, or
+replace the word with matching file names, or remove it, literal text and all (under
+`nullglob`, `missing*` with no match gives no word). None of these changes a literal part's
+text: when bash leaves a word, the words it makes, joined, hold every literal part in
+order, except that under `nocaseglob` a file name may differ in case. `tests/test_word_parts.py` checks this against bash. A word the walker
+builds itself rather than from its source (the `[` of a test, a declared value taken from
+quoted text) has `parts` None, which a caller treats as one unresolved part.
+
 Stdin is one of four kinds:
 - `terminal`;
 - `pipe`;

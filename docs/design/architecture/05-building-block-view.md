@@ -22,9 +22,9 @@ graph TB
         parse["parse_source()<br/>pinned grammar"]
         rule1["untrusted_features()<br/>Rule 1: grammar disagreements"]
         walker["Walker + HANDLERS<br/>Rule 2: one handler per node kind"]
-        lex["lex_word() / make_word()<br/>Rule 3: literal flag"]
+        lex["lex_word() / make_word() / word_parts()<br/>Rule 3: literal flag and word parts"]
         arith["_unproven_arithmetic()<br/>Rule 1: run-time values in arithmetic"]
-        facts["Facts<br/>Walk, Invocation, Word, Assignment,<br/>Redirect, Stdin, Limits, ParseRefused"]
+        facts["Facts<br/>Walk, Invocation, Word, WordPart, Assignment,<br/>Redirect, Stdin, Limits, ParseRefused"]
         helpers["command_head(), may_rewire_stdin()"]
     end
     ts["tree-sitter-bash"]
@@ -46,10 +46,11 @@ graph TB
 | `untrusted_features()` | Rule 1, the parse-level part: `ERROR` and `MISSING` nodes and forms the grammar reads differently from bash (§14.5). Checks that need the walk (operands, arithmetic, variables bash runs as code) are added by the walker and `walk()`, so its empty result is not a trust verdict (§3.2, §8.1) | Yes |
 | `Walker`, `HANDLERS`, `_check_walk()` | Rule 2: visits every named node once; builds one `Invocation` per simple command; refuses when a node or command is missed or a budget runs out | Yes |
 | `lex_word()`, `make_word()` | Rule 3: quote removal as bash does it; a word is literal only with no expansion, glob, brace, tilde or decoding | Yes |
+| `word_parts()` | Rule 3: splits a word as written into its literal fragments and unresolved parts, in order, for `Word.parts` (§8.3) | Yes |
 | `Stdin` and the stdin logic in `Walker` | Rule 3: stdin is `terminal`, `pipe` or `literal` only for the listed forms, else `unknown` | Yes |
 | `_unproven_arithmetic()` | Rule 1 for arithmetic: untrusted unless every arithmetic context holds literal numbers (#12) | Yes |
 | `command_head()`, `may_rewire_stdin()` | The command that runs after `command`, `builtin` and `time` prefixes; whether a command can change the shell's own stdin | Yes |
-| Fact types | `Invocation`, `Word`, `Assignment`, `Redirect`, `Stdin` and `Limits` are frozen dataclasses; `Walk` is a plain dataclass whose lists the walk fills. No behaviour | No, but their meaning is the API |
+| Fact types | `Invocation`, `Word`, `WordPart`, `Assignment`, `Redirect`, `Stdin` and `Limits` are frozen dataclasses; `Walk` is a plain dataclass whose lists the walk fills. No behaviour | No, but their meaning is the API |
 
 ## 5.2 Build-time components
 

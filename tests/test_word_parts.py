@@ -1,0 +1,277 @@
+"""Word parts (#56): the proven literal fragments and the unresolved parts of one word.
+
+A literal part is text bash copies verbatim from the source into what it makes of the
+word; everything else (an expansion, a substitution, `$'…'`, a glob, a brace, a tilde)
+is an unresolved part, and never contributes literal text. These tests check the parts
+the walker gives, their invariants against ``lex_word``, and, when bash is on ``PATH``,
+that every literal part does appear, in order, in what bash makes of the word.
+"""
+
+from __future__ import annotations
+
+import itertools
+import random
+import shlex
+import shutil
+import subprocess
+
+import pytest
+
+import bashwalker
+from bashwalker import WordPart
+
+
+def parts(source: str) -> list[tuple[str | None, str, str]]:
+    return [(p.text, p.source, p.quoting) for p in bashwalker.word_parts(source)]
+
+
+def lit(text: str, source: str | None = None, quoting: str = "unquoted"):
+    return (text, text if source is None else source, quoting)
+
+
+def opaque(source: str, quoting: str = "unquoted"):
+    return (None, source, quoting)
+
+
+EXAMPLES = {
+    # The forms the issue names.
+    "pre${value}post": [lit("pre"), opaque("${value}"), lit("post")],
+    "pre$(printf x)post": [lit("pre"), opaque("$(printf x)"), lit("post")],
+    "pre{a,b}post": [lit("pre"), opaque("{a,b}"), lit("post")],
+    "pre$value": [lit("pre"), opaque("$value")],
+    "$1x": [opaque("$1"), lit("x")],
+    "$@x": [opaque("$@"), lit("x")],
+    # Quoting: one part per quoting, quote marks kept in the part they open or close.
+    '"pre$x"': [lit("pre", '"pre', "double"), opaque('$x"', "double")],
+    '"$x"': [opaque('"$x"', "double")],
+    '"a$x b"': [lit("a", '"a', "double"), opaque("$x", "double"), lit(" b", ' b"', "double")],
+    "'a'\"b\"": [lit("a", "'a'", "single"), lit("b", '"b"', "double")],
+    "'a''b'": [lit("ab", "'a''b'", "single")],
+    "''": [lit("", "''", "single")],
+    '""': [lit("", '""', "double")],
+    "'$x'": [lit("$x", "'$x'", "single")],
+    '"*"x': [lit("*", '"*"', "double"), lit("x")],
+    '"\\$x"': [lit("$x", '"\\$x"', "double")],
+    '"\\a"': [lit("\\a", '"\\a"', "double")],
+    "a\\*b": [lit("a*b", "a\\*b")],
+    "a\\ b": [lit("a b", "a\\ b")],
+    # Decoded and translated strings are not proven.
+    "x$'\\x41'": [lit("x"), opaque("$'\\x41'", "ansi-c")],
+    "$'abc'": [opaque("$'abc'", "ansi-c")],
+    '$"msg"y': [opaque('$"msg"', "locale"), lit("y")],
+    '"$\'x\'"': [opaque('"$', "double"), lit("'x'", "'x'\"", "double")],
+    # Globs: the pattern characters, and a bracket expression with everything inside.
+    "pre*": [lit("pre"), opaque("*")],
+    "a?b": [lit("a"), opaque("?"), lit("b")],
+    "x[ab]y": [lit("x"), opaque("[ab]"), lit("y")],
+    "x[a\"b\"]y": [lit("x"), opaque('[a"b"]'), lit("y")],
+    "a[b": [lit("a"), opaque("["), lit("b")],
+    "a]b": [lit("a]b")],
+    # An unquoted expansion may give `[` or `]`, so text between two of them may be
+    # inside a bracket expression (`a='[' b=']'; echo ${a}mid${b}` prints `m`).
+    "pre${a}mid${b}post": [lit("pre"), opaque("${a}mid${b}"), lit("post")],
+    "${x}abc]": [opaque("${x}abc]")],
+    "[ab$x": [opaque("[ab$x")],
+    '"$a"mid"$b"': [opaque('"$a"', "double"), lit("mid"), opaque('"$b"', "double")],
+    # Braces.
+    "a{b,c}d{e,f}g": [lit("a"), opaque("{b,c}"), lit("d"), opaque("{e,f}"), lit("g")],
+    "{a,{b,c}}x": [opaque("{a,{b,c}}"), lit("x")],
+    "{1..3}": [opaque("{1..3}")],
+    "a}b": [lit("a"), opaque("}"), lit("b")],
+    "a{b": [lit("a"), opaque("{b")],
+    # bash reads the words brace expansion makes again, so text around a brace may
+    # join a name, a tilde-prefix or a quoted string: the rest of the word is unresolved.
+    "{a,${x}}y": [opaque("{a,${x}}y")],
+    "$y{a,b}c": [opaque("$y{a,b}c")],
+    "{a,$}'x'": [opaque("{a,$}'x'")],
+    "{x,=}~": [opaque("{x,=}~")],
+    "~{a,b}c/x": [opaque("~{a,b}c/x")],
+    "\\\\{a,b}x": [lit("\\", "\\\\"), opaque("{a,b}"), lit("x")],
+    "\\{a,b}x": [lit("{a,b", "\\{a,b"), opaque("}"), lit("x")],
+    "{[,x}d{],y}": [opaque("{[,x}d{],y}")],
+    # Tilde: the tilde-prefix is replaced.
+    "~/x": [opaque("~"), lit("/x")],
+    "~user/x": [opaque("~user"), lit("/x")],
+    "~": [opaque("~")],
+    "a=~/b": [lit("a="), opaque("~"), lit("/b")],
+    "a:~": [lit("a:"), opaque("~")],
+    "a~": [lit("a~")],
+    "'~'/x": [lit("~", "'~'", "single"), lit("/x")],
+    # Substitutions: the inner text is never literal.
+    "$((1+2))x": [opaque("$((1+2))"), lit("x")],
+    "$[1+2]x": [opaque("$[1+2]"), lit("x")],
+    "`printf x`post": [opaque("`printf x`"), lit("post")],
+    '$(printf "a)b")post': [opaque('$(printf "a)b")'), lit("post")],
+    "$(printf ')')post": [opaque("$(printf ')')"), lit("post")],
+    '$(printf "$(printf y)")z': [opaque('$(printf "$(printf y)")'), lit("z")],
+    '"pre$(printf x)post"': [
+        lit("pre", '"pre', "double"), opaque("$(printf x)", "double"), lit("post", 'post"', "double"),
+    ],
+    "<(true)x": [opaque("<(true)"), lit("x")],
+    "${x:-y}z": [opaque("${x:-y}"), lit("z")],
+    "${#x}z": [opaque("${#x}"), lit("z")],
+    "${x:-${y}}z": [opaque("${x:-${y}}"), lit("z")],
+    # Forms the walker does not follow: the rest of the word is unresolved.
+    "$(case x in a) printf a;; esac)post": [opaque("$(case x in a) printf a;; esac)post")],
+    "$(printf a # )\n)post": [opaque("$(printf a # )\n)post")],
+    "${x:-'}'}post": [opaque("${x:-'}'}post")],
+    '`printf "x"`post': [opaque('`printf "x"`post')],
+    "pre$(printf x": [lit("pre"), opaque("$(printf x")],
+    "pre'x": [lit("pre"), opaque("'x")],
+    'pre"x': [lit("pre"), opaque('"x')],
+    "pre(x)post": [lit("pre"), opaque("(x)post")],
+    "pre@(x)": [lit("pre"), opaque("@(x)")],
+    "pre?(x)": [lit("pre"), opaque("?"), opaque("(x)")],
+    "pre\\@(x)": [lit("pre"), opaque("\\@(x)")],
+    # Lone `$`. bash removes a backslash-newline before it reads the word, so it may join
+    # a name (`$HO\<newline>ME` is `$HOME`): the rest of the word is unresolved.
+    "a$": [lit("a"), opaque("$")],
+    "a\\\nb": [lit("a"), opaque("\\\nb")],
+    '"$HO\\\nME"': [opaque('"$HO\\\nME"')],
+    'x"a\\\nb"': [lit("x"), opaque('"a\\\nb"')],
+    "$(ca\\\nse x in a)b;;esac)": [opaque("$(ca\\\nse x in a)b;;esac)")],
+    # A brace may leave a `~` at the start of a word (`{,}~/z` is `~/z ~/z`).
+    "{,}~/z": [opaque("{,}"), opaque("~"), lit("/z")],
+    "a={,}~user/z": [lit("a="), opaque("{,}"), opaque("~user"), lit("/z")],
+    # Under globstar `**/` also matches no directory (`parent/**/leaf` gives
+    # `parent/leaf`), so a `/` after what may be `**` is unresolved.
+    "parent/**/leaf": [lit("parent/"), opaque("*"), opaque("*"), opaque("/"), lit("leaf")],
+    "parent/$x/leaf": [lit("parent/"), opaque("$x"), opaque("/"), lit("leaf")],
+    "parent/{**,a}/leaf": [lit("parent/"), opaque("{**,a}"), opaque("/"), lit("leaf")],
+    "a*//b": [lit("a"), opaque("*"), opaque("//"), lit("b")],
+    '"*"/b': [lit("*", '"*"', "double"), lit("/b")],
+    # A subscript in `${…}` may hold a `}` (`${a[foo}bar]}` reads the key `foo}bar`).
+    '"${a[foo}bar]}post"': [opaque('"${a[foo}bar]}post"')],
+    "${a[0]}post": [opaque("${a[0]}post")],
+    "a\\": [lit("a\\")],
+    "": [],
+}
+
+
+@pytest.mark.parametrize("source", EXAMPLES)
+def test_word_parts_examples(source):
+    assert parts(source) == EXAMPLES[source]
+
+
+def test_word_parts_on_walked_words():
+    word = bashwalker.walk("echo pre${value}post").invocations[0].words[1]
+    assert word.parts == (
+        WordPart(text="pre", literal=True, source="pre", quoting="unquoted"),
+        WordPart(text=None, literal=False, source="${value}", quoting="unquoted"),
+        WordPart(text="post", literal=True, source="post", quoting="unquoted"),
+    )
+    walked = bashwalker.walk("A=pre{a,b}post echo 'x'\"y\" $(printf in)")
+    assert [p.text for p in walked.assignments[0].value.parts] == ["pre", None, "post"]
+    words = {w.source: w for w in walked.words}
+    assert [p.text for p in words["'x'\"y\""].parts] == ["x", "y"]
+    assert [p.text for p in words["$(printf in)"].parts] == [None]
+    # The command inside the substitution is walked as an invocation of its own.
+    assert [p.text for p in words["in"].parts] == ["in"]
+    # A word the walker builds itself, not from its source, has no parts.
+    assert bashwalker.Word(text="x", literal=True, source="x").parts is None
+
+
+# Pieces for generated words: each is valid on its own, and together they reach every
+# branch of the scanner.
+PIECES = (
+    "{a,$}", "{x,=}", "{~,a}", "a", "pre", "=", ":", "/", "~", "*", "?", "[", "]", "{", "}", ",", "..", "$x", "${x}",
+    "${x:-y}", "$(printf x)", "`printf x`", "$((1+2))", "'q'", '"d"', '"$x"', '"a$x"',
+    "$'\\x41'", '$"t"', "\\*", "\\$", "\\\n", "{a,b}", "$", "#", "!", "%", "é", "<(true)",
+)
+
+
+def _generated(count: int, seed: int) -> list[str]:
+    rng = random.Random(seed)
+    return ["".join(rng.choice(PIECES) for _ in range(rng.randint(1, 6))) for _ in range(count)]
+
+
+@pytest.mark.parametrize("source", list(EXAMPLES) + _generated(3000, 56))
+def test_word_parts_invariants(source):
+    """The parts cover the source in order; a word is literal exactly when every part is;
+    then their text is the word's text; an unresolved part carries no text."""
+    word = bashwalker.make_word(source)
+    assert word.parts == bashwalker.word_parts(source)
+    assert "".join(p.source for p in word.parts) == source
+    assert all(p.source for p in word.parts) or source in ("",)
+    assert word.literal == all(p.literal for p in word.parts)
+    if word.literal:
+        assert "".join(p.text for p in word.parts) == word.text
+    for part in word.parts:
+        assert part.literal == (part.text is not None)
+        assert part.quoting in ("unquoted", "single", "double", "ansi-c", "locale")
+    # Adjacent literal parts in the same quoting are one part.
+    for one, two in itertools.pairwise(word.parts):
+        assert not (one.literal and two.literal and one.quoting == two.quoting)
+
+
+def test_word_parts_nesting_is_bounded():
+    source = "$(" * 3000 + "x" + ")" * 3000 + "post"
+    assert [p.literal for p in bashwalker.word_parts(source)] == [False]
+
+
+# Values each variable takes in the bash check: splitting, glob and brace characters.
+VALUES = ("", "a b", "[", "]", "*", "?", "{a,b}", "~", "'", '"', "\\", "PRE")
+FILES = ("m", "a", "abc", "preApost", "x", "q", "parent/leaf")
+# Options a trusted line may set (ADR-0010) that change what pathname expansion makes.
+OPTIONS = ("", "shopt -s globstar; ")
+
+
+def _bash_fields(
+    tmp_path, source: str, values: dict[str, str], options: str = ""
+) -> list[str] | None:
+    script = options
+    script += "".join(f"{name}={shlex.quote(value)}; " for name, value in values.items())
+    script += f"printf '%s\\0' {source}"
+    run = subprocess.run(
+        [shutil.which("bash"), "--norc", "--noprofile", "-c", script],
+        capture_output=True,
+        text=True,
+        errors="surrogateescape",
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": "/home/h"},
+        timeout=10,
+    )
+    if run.returncode != 0:
+        return None
+    return run.stdout.split("\0")[:-1]
+
+
+# A word never starts with an unquoted `#`, which starts a comment; one that starts with
+# `/` would glob the whole file system.
+BASH_WORDS = [
+    s for s in list(EXAMPLES) + _generated(150, 191) if s and "\n" not in s and s[0] not in "#/"
+]
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash on PATH")
+def test_literal_parts_appear_in_what_bash_makes(tmp_path):
+    """Against the real bash: whatever the variables hold, every literal part's text
+    appears, in order, in the fields bash makes of the word (joined), and a word with only
+    literal parts is exactly their text."""
+    for name in FILES:
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).touch()
+    for source, options in itertools.product(BASH_WORDS, OPTIONS):
+        literals = [p.text for p in bashwalker.word_parts(source) if p.literal]
+        for x, y in zip(VALUES + ("**",), VALUES[3:] + VALUES[:3] + ("**",)):
+            values = {"x": x, "y": y, "value": x, "a": x, "b": y}
+            fields = _bash_fields(tmp_path, source, values, options)
+            if fields is None:
+                continue  # bash refused the word (`${x:?}`-like errors, bad substitution)
+            joined = "".join(fields)
+            at = 0
+            for text in literals:
+                found = joined.find(text, at)
+                assert found >= 0, (source, values, fields, literals)
+                at = found + len(text)
+            if bashwalker.make_word(source).literal:
+                assert fields == ["".join(literals)], (source, fields)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash on PATH")
+def test_literal_parts_do_not_prove_the_word_survives(tmp_path):
+    """A literal part says what bash puts in the word, not that a word is left: under
+    nullglob a pattern that matches nothing is removed, literal text and all."""
+    assert [p.text for p in bashwalker.word_parts("missing*")] == ["missing", None]
+    assert _bash_fields(tmp_path, "missing* end", {}, "shopt -s nullglob; ") == ["end"]
+    assert _bash_fields(tmp_path, "missing* end", {}) == ["missing*", "end"]

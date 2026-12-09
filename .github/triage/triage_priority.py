@@ -60,12 +60,6 @@ SEVERITIES = ("critical", "major", "minor", "trivial")
 REACHES = ("common", "edge", "adversarial")
 FLAGS = ("security", "accessibility")
 REVIEW_PRIORITIES = ("none", "P0", "P1", "P2", "P3")
-# Severity and reach only set a priority for a bug; ADR-0005 does not yet define one for
-# the other types (getwyrd/nl-shell#182, where these rules came from).
-PRIORITISED_TYPES = ("bug",)
-# The issue is named with its repository: a bare #182 in a comment here links to this
-# repository's own issue of that number.
-NON_BUG_PRIORITY_ISSUE = "getwyrd/nl-shell#182"
 
 # ADR-0005 section 2: severity x reach -> priority (0 = P0).
 TABLE = {
@@ -107,8 +101,8 @@ def verdict_schema(areas: list[str]) -> dict:
     # Without a description per field, low effort fills each reason with a single word.
     about = {
         "type": "why it is a bug, an enhancement, documentation or research",
-        "severity": "what goes wrong for the user and why that is this severity",
-        "reach": "who runs into it and why that is this reach",
+        "severity": "how the problem, or leaving the work undone, affects users and why that is this severity",
+        "reach": "who experiences that impact and why that is this reach",
         "area": "which part of the project it is in",
         "overrides": "which overrides apply and why, or that none apply",
     }
@@ -361,18 +355,20 @@ def build_plan(issue: Issue, verdict: dict, config: dict, *, model: str, usage: 
         rows.append(_row(", ".join(f"area:{a}" for a in verdict["areas"]).replace(", ", "`, `"),
                          reasons["area"]))
 
-    if kind not in PRIORITISED_TYPES:
-        rows.append(_row("no priority", f"ADR-0005 does not yet define a priority for {kind} "
-                                        f"issues ({NON_BUG_PRIORITY_ISSUE}); a maintainer sets "
-                                        "it if needed."))
-    elif verdict["unsure"]:
+    if verdict["unsure"]:
         plan.add_labels.append("needs-triage")
         missing = ("not restated" if verdict["vulnerability_report"]
                    else scrub(verdict["missing"], issue_text))
         rows.append(_row("needs-triage", f"Severity or reach could not be placed. Missing: {missing}"))
     else:
+        # ADR-0005 section 3: the security floor is for bugs only. The other overrides
+        # (release-gating, accessibility, a deferred review) apply to every type.
+        flags = verdict["flags"]
+        ignore_security = kind != "bug" and flags["security"]
+        if ignore_security:
+            flags = {**flags, "security": False}
         prio, base, notes = compute_priority(verdict["severity"], verdict["reach"],
-                                             verdict["flags"], verdict["review_priority"],
+                                             flags, verdict["review_priority"],
                                              issue.labels)
         if "needs-triage" in issue.labels:
             plan.remove_labels.append("needs-triage")
@@ -382,7 +378,10 @@ def build_plan(issue: Issue, verdict: dict, config: dict, *, model: str, usage: 
         rows.append(_row(f"reach:{verdict['reach']}", reasons["reach"]))
         why = f"{verdict['severity']} × {verdict['reach']} is P{base} in the ADR-0005 table."
         if notes:
-            why += " " + _then("Then: " + "; ".join(notes), reasons["overrides"])
+            # With the security flag ignored, the model's override reason may still argue
+            # for it, so it is left out rather than shown beside a floor it did not set.
+            why += " " + _then("Then: " + "; ".join(notes),
+                               NO_REASON if ignore_security else reasons["overrides"])
         rows.append(_row(f"priority:P{prio}", why))
 
     if not issue.assignees:

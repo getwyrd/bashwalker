@@ -329,24 +329,57 @@ class BuildPlan(unittest.TestCase):
     def test_no_type_note_when_the_label_agrees(self) -> None:
         self.assertNotIn("reads more like", plan(i=issue(labels={"bug"})).comment)
 
-    def test_non_bug_types_get_no_priority(self) -> None:
+    def test_non_bug_types_get_table_priority(self) -> None:
         for kind in ("enhancement", "documentation", "research"):
             with self.subTest(kind=kind):
-                p = plan(type=kind)
-                self.assertIn(kind, p.add_labels)
-                self.assertFalse(any(l.startswith(("priority:", "sev:", "reach:")) for l in p.add_labels))
-                # Named with its repository: a bare #182 links to this repository's own #182.
-                self.assertIn("getwyrd/nl-shell#182", p.comment)
-                self.assertNotIn("(#182", p.comment)
+                p = plan(type=kind, severity="minor", reach="edge")
+                self.assertEqual(p.add_labels, [kind, "area:session", "sev:minor", "reach:edge",
+                                                "priority:P3"])
+                self.assertNotIn("does not yet define a priority", p.comment)
 
     def test_existing_non_bug_label_wins_over_a_bug_verdict(self) -> None:
-        p = plan(i=issue(labels={"documentation"}))
-        self.assertFalse(any(l.startswith("priority:") for l in p.add_labels))
+        p = plan(i=issue(labels={"documentation"}), severity="trivial", reach="adversarial",
+                 flags=dict(NO_FLAGS, security=True))
+        self.assertNotIn("bug", p.add_labels)
+        self.assertIn("priority:P3", p.add_labels)
+        self.assertNotIn("security or safety bug", p.comment)
+
+    def test_security_floor_is_only_for_bugs(self) -> None:
+        for kind, expected in (("bug", "P1"), ("enhancement", "P3"),
+                               ("documentation", "P3"), ("research", "P3")):
+            with self.subTest(kind=kind):
+                p = plan(type=kind, severity="trivial", reach="adversarial",
+                         flags=dict(NO_FLAGS, security=True))
+                self.assertIn(f"priority:{expected}", p.add_labels)
+                self.assertEqual("security or safety bug" in p.comment, kind == "bug")
+
+    def test_non_bug_security_flag_preserves_other_overrides(self) -> None:
+        reasons = dict(verdict()["reasons"],
+                       overrides="This is a security or safety bug as well.")
+        cases = [
+            ({"release-gating"}, False, "none", "P1", "release-gating (at least P1)"),
+            ({"accessibility"}, False, "none", "P2", "accessibility barrier (at least P2)"),
+            (set(), True, "none", "P2", "accessibility barrier (at least P2)"),
+            (set(), False, "P2", "P2", "kept the deferred review's P2"),
+        ]
+        for labels, accessibility, review, expected, note in cases:
+            with self.subTest(labels=labels, accessibility=accessibility, review=review):
+                p = plan(i=issue(labels=labels), type="enhancement", severity="trivial",
+                         reach="adversarial", flags=dict(security=True, accessibility=accessibility),
+                         review_priority=review, reasons=reasons)
+                self.assertIn(f"priority:{expected}", p.add_labels)
+                self.assertIn(note, p.comment)
+                # The model's reason argued for the ignored flag, so it is left out.
+                self.assertNotIn("security or safety bug", p.comment)
 
     def test_unsure_sets_needs_triage_and_no_priority(self) -> None:
-        p = plan(unsure=True, missing="Which bash version the session ran.")
-        self.assertIn("needs-triage", p.add_labels)
-        self.assertFalse(any(l.startswith(("priority:", "sev:", "reach:")) for l in p.add_labels))
+        for kind in ("bug", "enhancement", "documentation", "research"):
+            with self.subTest(kind=kind):
+                p = plan(type=kind, unsure=True, missing="Which bash version the session ran.")
+                self.assertIn("needs-triage", p.add_labels)
+                self.assertIn("Missing: Which bash version", p.comment)
+                self.assertFalse(any(l.startswith(("priority:", "sev:", "reach:"))
+                                     for l in p.add_labels))
 
     def test_override_is_explained(self) -> None:
         p = plan(severity="major", reach="adversarial", flags=dict(NO_FLAGS, security=True))

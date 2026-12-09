@@ -16,13 +16,13 @@ for invocation in walked.invocations:
 
 `walk()` parses a line with the pinned tree-sitter-bash grammar and returns one `Invocation` per simple command, including those inside substitutions, functions and here-doc command lines: its words (each marked literal or not), assignments, redirects and where its stdin comes from. `walked.untrusted` names any feature tree-sitter-bash reads differently from bash. A fact that cannot be proven comes back as the worst case (non-literal, `unknown` stdin, an untrusted tree), and a walk that cannot be completed raises `ParseRefused`. bashwalker makes no policy decision: what a command may do is the caller's to judge.
 
-The facts are for one line run on its own in a new, non-interactive shell with no startup files and a clean environment, for example `env -i PATH=… LC_ALL=C bash --norc --noprofile -c "$line"` (the exact conditions are in [SECURITY.md](SECURITY.md)). In an interactive shell, or one that has already run other lines, they do not hold. `terminal` stdin means the stdin the caller gave that shell.
+The facts are for one line run on its own in a new, non-interactive shell with no startup files and a clean environment, for example `env -i PATH=… LC_ALL=C bash --norc --noprofile -c "$line"` (the exact conditions are in [SECURITY.md](https://github.com/getwyrd/bashwalker/blob/main/SECURITY.md)). In an interactive shell, or one that has already run other lines, they do not hold. `terminal` stdin means the stdin the caller gave that shell.
 
 tree-sitter and tree-sitter-bash are pinned exactly, because every fact depends on how that grammar reads bash; pin bashwalker exactly for the same reason.
 
 ## Status
 
-Early: 0.1.5, on PyPI. Install it pinned exactly: `pip install bashwalker==0.1.5`. Releases before 0.1.5 install from git ([architecture §7.1](docs/design/architecture/07-deployment-view.md#71-what-the-user-gets)).
+Early: 0.1.5, on PyPI. Install it pinned exactly: `pip install bashwalker==0.1.5`. Releases before 0.1.5 install from git ([architecture §7.1](https://github.com/getwyrd/bashwalker/blob/main/docs/design/architecture/07-deployment-view.md#71-what-the-user-gets)).
 
 Each released file, on PyPI and on the GitHub release, carries a Sigstore build-provenance attestation from the release workflow. To check one: `gh attestation verify <file> --repo getwyrd/bashwalker`.
 
@@ -36,16 +36,16 @@ There are some important notes and caveats:
 
 My process requires design documents, ADRs, the full nine. They are guard rails for my AI prompts and make sure the sessions stay aligned with what is needed. You can look at all the materials and decide, critique or steal as you like.
 
-[`docs/`](docs/README.md) is the map. Design documents are in [`docs/design/`](docs/design/README.md): architecture, decision records (ADRs), proposals and specifications. Governance and the Code of Conduct are in [`docs/governance/`](docs/governance/GOVERNANCE.md).
+[`docs/`](https://github.com/getwyrd/bashwalker/blob/main/docs/README.md) is the map. Design documents are in [`docs/design/`](https://github.com/getwyrd/bashwalker/blob/main/docs/design/README.md): architecture, decision records (ADRs), proposals and specifications. Governance and the Code of Conduct are in [`docs/governance/`](https://github.com/getwyrd/bashwalker/blob/main/docs/governance/GOVERNANCE.md).
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and, for coding agents, [AGENTS.md](AGENTS.md).
+See [CONTRIBUTING.md](https://github.com/getwyrd/bashwalker/blob/main/CONTRIBUTING.md) and, for coding agents, [AGENTS.md](https://github.com/getwyrd/bashwalker/blob/main/AGENTS.md).
 
 ## License
 
 Copyright © 2026 Eduard Ralph
 
-bashwalker is licensed under the **Apache License, Version 2.0** ([LICENSE](LICENSE)).
+bashwalker is licensed under the **Apache License, Version 2.0** ([LICENSE](https://github.com/getwyrd/bashwalker/blob/main/LICENSE)).
 
-Contributions are accepted under the same license and gated on the [Developer Certificate of Origin](DCO). Sign off commits with `git commit -s`.
+Contributions are accepted under the same license and gated on the [Developer Certificate of Origin](https://github.com/getwyrd/bashwalker/blob/main/DCO). Sign off commits with `git commit -s`.

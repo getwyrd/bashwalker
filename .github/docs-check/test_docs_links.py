@@ -187,5 +187,51 @@ MUST_PASS = {
 }
 
 
+PYPROJECT = (
+    '[project]\nname = "x"\nreadme = "README.md"\n\n'
+    '[project.urls]\nSource = "https://github.com/o/r"\n'
+)
+REPO = "https://github.com/o/r"
+
+
+class PypiReadme(DocsLinks):
+    """The file PyPI renders (`[project] readme`) must not hold a relative link, and its
+    links into the repository must name a tracked path (#71)."""
+
+    def readme(self, body: str, pyproject: str = PYPROJECT) -> subprocess.CompletedProcess[str]:
+        return self.check({**BASE_FILES, "pyproject.toml": pyproject, "README.md": body})
+
+    def test_relative_links_fail(self) -> None:
+        for body, dest in [
+            ("See [g](docs/guide.md).\n", "docs/guide.md"),
+            ('See [g](docs/guide.md "Guide").\n', "docs/guide.md"),
+            ("See [g].\n\n[g]: docs/guide.md\n", "docs/guide.md"),
+        ]:
+            with self.subTest(body=body):
+                result = self.readme(body)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"README.md:1: relative link breaks on PyPI: {dest}"
+                              if "]:" not in body else
+                              f"relative link breaks on PyPI: {dest}", result.stdout)
+
+    def test_repository_link_to_a_missing_path_fails(self) -> None:
+        dest = f"{REPO}/blob/main/docs/missing.md"
+        result = self.readme(f"See [m]({dest}).\n")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"README.md:1: broken link: {dest}", result.stdout)
+
+    def test_absolute_links_pass(self) -> None:
+        body = (f"[g]({REPO}/blob/main/docs/guide.md#setup) [d]({REPO}/tree/main/docs) "
+                "[x](https://example.com/missing.md) [s](#setup)\n")
+        result = self.readme(body)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_without_a_pypi_readme_relative_links_stay_allowed(self) -> None:
+        for pyproject in ('[project]\nname = "x"\n', 'not toml ['):
+            with self.subTest(pyproject=pyproject):
+                result = self.readme("See [g](docs/guide.md).\n", pyproject)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

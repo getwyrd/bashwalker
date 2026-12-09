@@ -30,6 +30,13 @@ Every tracked `.md` file (`git ls-files`) is scanned with this rule, applied in 
      directory that holds one. A tracked `X.jinja` also counts as `X`: copier renders the
      one into the other, so in a template the link is right in every rendered project.
 
+5. The file PyPI renders as the project page (`[project] readme` in a tracked
+   `pyproject.toml`) is also checked as PyPI sees it: PyPI resolves a relative link
+   against pypi.org, so any link in it without a scheme (other than a pure `#...` link)
+   is reported. A link to the repository itself (`[project.urls] Source`, a GitHub URL,
+   followed by `/blob/<ref>/<path>` or `/tree/<ref>/<path>`) must name a tracked file or
+   a directory that holds one, as a relative link must.
+
 Known gaps (by design, not bugs):
 - indented (4-space) code blocks are not recognized, so a link inside one is checked;
 - `<...>` destinations and percent-encoding are not handled, and link titles are only
@@ -41,7 +48,8 @@ Known gaps (by design, not bugs):
 - anything else CommonMark does that the rule above does not.
 
 Exit status: 0 = every relative link resolves, 1 = broken links (listed on stdout as
-`file:line: broken link: dest`), 2 = git error.
+`file:line: broken link: dest`, or `file:line: relative link breaks on PyPI: dest`),
+2 = git error.
 """
 
 from __future__ import annotations
@@ -50,6 +58,7 @@ import posixpath
 import re
 import subprocess
 import sys
+import tomllib
 from dataclasses import dataclass
 
 COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
@@ -276,6 +285,32 @@ def target_of(dest: str) -> str | None:
     return ESCAPE_RE.sub(r"\1", dest.split("#", 1)[0])
 
 
+def pypi_readme(root: str, files: set[str]) -> tuple[str | None, str | None]:
+    """The file PyPI renders and the repository's GitHub URL, from pyproject.toml."""
+    if "pyproject.toml" not in files:
+        return None, None
+    try:
+        with open(posixpath.join(root, "pyproject.toml"), "rb") as fh:
+            project = tomllib.load(fh).get("project", {})
+    except (OSError, tomllib.TOMLDecodeError):
+        return None, None
+    readme = project.get("readme")
+    if isinstance(readme, dict):
+        readme = readme.get("file")
+    source = project.get("urls", {}).get("Source")
+    if not (isinstance(source, str) and source.startswith("https://github.com/")):
+        source = None
+    return (readme if isinstance(readme, str) else None), (source.rstrip("/") if source else None)
+
+
+def repo_path(dest: str, source: str | None) -> str | None:
+    """The repo-relative path a link to the repository on GitHub names, or None."""
+    if source is None:
+        return None
+    m = re.match(re.escape(source) + r"/(?:blob|tree)/[^/#?]+/([^#?]*)", dest)
+    return m.group(1).rstrip("/") or "." if m else None
+
+
 # --- driver ---------------------------------------------------------------------------
 
 
@@ -301,6 +336,7 @@ def main() -> int:
             dirs.add(parent)
             parent = posixpath.dirname(parent)
 
+    readme, source = pypi_readme(root, files)
     broken = []
     checked = 0
     md_files = sorted(p for p in tracked if p.endswith(".md"))
@@ -312,6 +348,16 @@ def main() -> int:
             continue  # tracked but deleted in the working tree
         base = posixpath.dirname(path)
         for link in find_links(text):
+            if path == readme:
+                if not link.dest.startswith("#") and not SCHEME_RE.match(link.dest):
+                    broken.append(f"{path}:{link.line}: relative link breaks on PyPI: {link.dest}")
+                    continue
+                in_repo = repo_path(link.dest, source)
+                if in_repo is not None:
+                    checked += 1
+                    if in_repo not in files and in_repo not in dirs:
+                        broken.append(f"{path}:{link.line}: broken link: {link.dest}")
+                    continue
             target = target_of(link.dest)
             if target is None:
                 continue

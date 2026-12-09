@@ -1680,8 +1680,9 @@ _TEST_BINARY = frozenset(("-nt", "-ot", "-ef", "-eq", "-ne", "-lt", "-le", "-gt"
                           "==", "=", "!=", "=~"))
 # The tokens bash ends a word at in `[[ … ]]`; any other leaf is (a piece of) a word.
 _TEST_TOKENS = ("(", ")", "&&", "||", "<", ">")
-# The anonymous leaves the grammar gives that bash reads as words (`!`, the operators).
-_TEST_WORD_LEAVES = ("!", "==", "=", "!=", "=~")
+# The anonymous leaves the grammar gives that bash reads as words (`!`, the operators, and
+# the `-` and `~` of `[[ - -nt x ]]`, which the grammar takes for prefix operators).
+_TEST_WORD_LEAVES = ("!", "==", "=", "!=", "=~", "-", "~")
 
 
 class _TestSyntax(Exception):
@@ -1832,9 +1833,9 @@ def _test_operands(
 
 # Characters that end a `[[ … ]]` word when unquoted: a regex after `=~` runs to the next
 # blank (`"b"|c` is one regex); any other word also ends at an operator (`b&&c` is `b`,
-# `&&`, `c`). `;`, `&`, `<` and `>` end a regex too, to be safe (bash 5.3 rejects
-# `[[ x =~ a<b ]]`).
-_TEST_WORD_ENDS = {"test_regex": " \t\n;&<>", None: " \t\n;&|<>()"}
+# `&&`, `c`). `;` and `&` end a regex too, to be safe, and so do `<` and `>` outside its
+# parentheses (bash 5.3 rejects `[[ x =~ a<b ]]` and accepts `[[ x =~ (<a>) ]]`).
+_TEST_WORD_ENDS = {"test_regex": " \t\n;&", None: " \t\n;&|<>()"}
 
 
 def _test_words_split(
@@ -1870,7 +1871,40 @@ def _test_words_split(
                 _TEST_WORD_ENDS.get(role, _TEST_WORD_ENDS[None]),
             ):
                 return False
+            elif role == "test_regex" and piece.type in ("word", "regex") and _regex_unproven(
+                piece.text.decode("utf-8", "surrogatepass")
+            ):
+                return False
     return True
+
+
+def _regex_unproven(text: str) -> bool:
+    """Whether bash may read a regex word otherwise than as one word: it holds a ``<`` or
+    ``>`` outside quotes, not escaped and not inside parentheses (it ends the word there),
+    or parentheses bash does not pair (a syntax error). bash pairs every unquoted,
+    unescaped ``(`` and ``)``, also inside a bracket expression (`[[ x =~ [(] ]]` is an
+    error)."""
+    i, quote, depth, angle = 0, "", 0, False
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote:
+            if c == quote:
+                quote = ""
+        elif c in "'\"":
+            quote = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth < 0:
+                return True
+        elif c in "<>" and not depth:
+            angle = True
+        i += 1
+    return angle or depth != 0
 
 
 def _unquoted_any(text: str, chars: str) -> bool:

@@ -781,13 +781,15 @@ def _slashes_after_glob(source: str, segs: list[list], activated: set[int]) -> l
             continue
         # Split the text at its slashes; only a single-quoted part holds more than one
         # character, and its quote marks go with its first and last pieces.
+        # A part split before (`_after_expansion_backslash`) may have lost its opening one.
+        offset = start + (source[start] == "'")
         runs = [m.span() for m in re.finditer(r"/+|[^/]+", text)]
         for a, b in runs:
             if len(text) == 1:
                 piece_start, piece_end = start, end
             else:
-                piece_start = start if a == 0 else start + 1 + a
-                piece_end = end if b == len(text) else start + 1 + b
+                piece_start = start if a == 0 else offset + a
+                piece_end = end if b == len(text) else offset + b
             if text[a] != "/":
                 out.append([piece_start, piece_end, text[a:b], quoting, False, False])
                 continue

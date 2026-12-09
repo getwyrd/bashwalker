@@ -176,6 +176,8 @@ EXAMPLES = {
     "a$x\\*b": [lit("a"), opaque("$x"), opaque("\\*"), lit("b")],
     "a$x\\\\\\*b": [lit("a"), opaque("$x"), opaque("\\\\"), opaque("\\*"), lit("b")],
     "a$x'\\*b'": [lit("a"), opaque("$x"), opaque("'\\*", "single"), lit("b", "b'", "single")],
+    "a$x'*b/c'": [lit("a"), opaque("$x"), opaque("'*", "single"), lit("b", "b", "single"),
+                  opaque("/", "single"), lit("c", "c'", "single")],
     'a$x""\'*\'b': [lit("a"), opaque("$x"), lit("", '""', "double"), opaque("'*'", "single"), lit("b")],
     'a$x"$y""*"b': [lit("a"), opaque("$x"), opaque('"$y"', "double"), opaque('"*"', "double"), lit("b")],
     # A `\` leaves any other character alone (`\s` matches `s`).
@@ -275,6 +277,9 @@ def test_word_parts_invariants(source):
         assert "".join(p.text for p in word.parts) == word.text
     for part in word.parts:
         assert part.literal == (part.text is not None)
+        if part.literal and part.quoting == "single":
+            # A part's source is its own text, with the quote marks in it.
+            assert part.source.replace("'", "") == part.text, (source, part)
         assert part.quoting in ("unquoted", "single", "double", "ansi-c", "locale")
     # Adjacent literal parts in the same quoting are one part.
     for one, two in itertools.pairwise(word.parts):

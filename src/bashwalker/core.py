@@ -1768,6 +1768,9 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
     keyword = None
     seen_name = False
     has_name = False
+    # Every record this command adds to the walk's list, its own and its substitutions',
+    # sits from here on.
+    own_from = len(walker.layer.assignments)
     for i, child in enumerate(node.children):
         fname = node.field_name_for_child(i)
         if not child.is_named:
@@ -1814,7 +1817,11 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
     # prefix: bash keeps it in the shell, so it is standalone.
     prefix_role = "prefix" if has_name or kind != "command" else "standalone"
     assignments = []
+    # Where each prefix record sits in the walk's one list (`_assignment` appends it
+    # before walking its value), so it can be swapped in place below.
+    prefix_at: list[int] = []
     for child in prefix:
+        prefix_at.append(len(walker.layer.assignments))
         assignments.append(walker.visit(child, replace(ctx, role=prefix_role), depth + 1))
     role = "declaration" if kind == "declaration" else None
     for child in word_nodes:
@@ -1879,19 +1886,25 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
         words.append(make_word(walker.span(start, end)))
     if kind == "command" and not has_name:
         words.insert(0, Word(text="", literal=False, source=""))
-    if kind == "command" and has_name and not any(w.literal for w in words):
+    if kind == "command" and prefix and has_name and not any(w.literal for w in words):
         # Words that are all non-literal may expand to nothing (`PATH=x $(true)`, `"$@"`,
         # a glob under nullglob): bash then runs no command and keeps the assignment in
         # the shell. A literal word always gives a command name, so only then is a
         # one-command prefix proven; otherwise report the worst case, standalone. The
         # command a non-literal word may run is unknown anyway, so it may get any
         # environment.
-        # One pass over each list, so a line of many prefixes stays linear (Rule 5).
-        swapped = {}
-        for i, record in enumerate(assignments[: len(prefix)]):
-            if record is not None:
-                assignments[i] = swapped[id(record)] = replace(record, role="standalone")
-        walker.layer.assignments = [swapped.get(id(a), a) for a in walker.layer.assignments]
+        # Only this command's prefix records are replaced, in both lists, so a line of
+        # many such commands stays linear (Rule 5, #76). The indices still hold: the only
+        # removal (`declare -p` below) drops records a nested command appended after them,
+        # from its own part of the list.
+        layer = walker.layer.assignments
+        for i, at in enumerate(prefix_at):
+            record = assignments[i]
+            if record is None:
+                continue
+            if layer[at] is not record:
+                raise ParseRefused("an assignment record moved in the walk's list")
+            assignments[i] = layer[at] = replace(record, role="standalone")
     walker.layer.words.extend(words)
     # `command export 'PATH=x'`, `"export" 'PATH=x'` and `builtin unset …` are the
     # builtins themselves, which the grammar parses as an ordinary command: look through
@@ -1908,11 +1921,12 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
             _declaration_operand(walker, word.source, assignments)
     if display_only and kind == "declaration":
         # `declare -p NAME=x` only displays; it assigns nothing.
-        dropped = [a for a in assignments if a.role == "declaration"]
+        # Only this command's part of the walk's list is read, so a line of many stays
+        # linear (Rule 5, #76).
+        dropped = {id(a) for a in assignments if a.role == "declaration"}
         assignments[:] = [a for a in assignments if a.role != "declaration"]
-        walker.layer.assignments = [
-            a for a in walker.layer.assignments if not any(a is d for d in dropped)
-        ]
+        layer = walker.layer.assignments
+        layer[own_from:] = [a for a in layer[own_from:] if id(a) not in dropped]
     if declarer is not None and words[declarer].text in NAMEREF_BUILTINS:
         for word in words[declarer + 1 :]:
             option = word.text.startswith("-")

@@ -140,9 +140,59 @@ EXAMPLES = {
     "parent/{**,a}/leaf": [lit("parent/"), opaque("{**,a}"), opaque("/"), lit("leaf")],
     "a*//b": [lit("a"), opaque("*"), opaque("//"), lit("b")],
     '"*"/b': [lit("*", '"*"', "double"), lit("/b")],
+    # A quoted `/` and a brace with an empty alternative do not stop `**/` matching no
+    # directory (#73), and bash collapses repeated slashes after a directory a glob
+    # matched, globstar off too (`p?//leaf` gives `pa/leaf`, `p?/sub//f` gives
+    # `pa/sub/f`): every `/` after a part that may glob is unresolved, quoted or not.
+    'parent/**"/leaf"': [
+        lit("parent/"), opaque("*"), opaque("*"), opaque('"/', "double"), lit("leaf", 'leaf"', "double"),
+    ],
+    'parent/**"/"leaf': [
+        lit("parent/"), opaque("*"), opaque("*"), opaque('"/"', "double"), lit("leaf"),
+    ],
+    "parent/**'/'leaf": [
+        lit("parent/"), opaque("*"), opaque("*"), opaque("'/'", "single"), lit("leaf"),
+    ],
+    "parent/**\\/leaf": [lit("parent/"), opaque("*"), opaque("*"), opaque("\\/"), lit("leaf")],
+    "parent/**{,}/leaf": [lit("parent/"), opaque("*"), opaque("*"), opaque("{,}"), opaque("/"), lit("leaf")],
+    "p?//leaf": [lit("p"), opaque("?"), opaque("//"), lit("leaf")],
+    "p?/sub//f": [lit("p"), opaque("?"), opaque("/"), lit("sub"), opaque("//"), lit("f")],
+    "pa//s*//f": [lit("pa//s"), opaque("*"), opaque("//"), lit("f")],
+    "'a/b'*'c/d'": [lit("a/b", "'a/b'", "single"), opaque("*"), lit("c", "'c", "single"),
+                    opaque("/", "single"), lit("d", "d'", "single")],
+    # The cost: a `/` after an unquoted expansion is unresolved too; a quoted expansion
+    # or a tilde-prefix does not glob.
+    "$dir/sub/file": [opaque("$dir"), opaque("/"), lit("sub"), opaque("/"), lit("file")],
+    "a/b": [lit("a/b")],
+    '"$x"/y': [opaque('"$x"', "double"), lit("/y")],
+    "src/*.py": [lit("src/"), opaque("*"), lit(".py")],
+    "src/*/x.py": [lit("src/"), opaque("*"), opaque("/"), lit("x.py")],
+    "~/x/y": [opaque("~"), lit("/x/y")],
+    # An unquoted expansion whose value ends in `\` makes the quoted character after it a
+    # pattern character (#73: with `x='\'`, `a$x"*b"` matches the file `a\b`): the
+    # quoted backslashes and the character after an unquoted expansion are unresolved.
+    'a$x"*b"': [lit("a"), opaque("$x"), opaque('"*', "double"), lit("b", 'b"', "double")],
+    "a$x'*b'": [lit("a"), opaque("$x"), opaque("'*", "single"), lit("b", "b'", "single")],
+    "a$x\\*b": [lit("a"), opaque("$x"), opaque("\\*"), lit("b")],
+    "a$x\\\\\\*b": [lit("a"), opaque("$x"), opaque("\\\\"), opaque("\\*"), lit("b")],
+    "a$x'\\*b'": [lit("a"), opaque("$x"), opaque("'\\*", "single"), lit("b", "b'", "single")],
+    'a$x""\'*\'b': [lit("a"), opaque("$x"), lit("", '""', "double"), opaque("'*'", "single"), lit("b")],
+    'a$x"$y""*"b': [lit("a"), opaque("$x"), opaque('"$y"', "double"), opaque('"*"', "double"), lit("b")],
+    # A `\` leaves any other character alone (`\s` matches `s`).
+    '$x"suffix"': [opaque("$x"), lit("suffix", '"suffix"', "double")],
+    "$x'['a']'": [opaque("$x"), opaque("'['", "single"), lit("a"), lit("]", "']'", "single")],
+    "$x'['a]": [opaque("$x'['a]")],
+    "a${x}\\[q]": [lit("a"), opaque("${x}\\[q]")],
+    'a"$x""*b"': [lit("a"), opaque('"$x"', "double"), lit("*b", '"*b"', "double")],
+    "a$xb": [lit("a"), opaque("$xb")],
+    "$x/y": [opaque("$x"), opaque("/"), lit("y")],
     # A subscript in `${…}` may hold a `}` (`${a[foo}bar]}` reads the key `foo}bar`).
     '"${a[foo}bar]}post"': [opaque('"${a[foo}bar]}post"')],
     "${a[0]}post": [opaque("${a[0]}post")],
+    # bash 5.3 `${ cmd; }` and `${| cmd; }` hold a command, which may hold `}` (#73).
+    '"${ printf %s foo}bar; }tail"': [opaque('"${ printf %s foo}bar; }tail"')],
+    "pre${ printf x; }post": [lit("pre"), opaque("${ printf x; }post")],
+    "pre${| REPLY=x; }post": [lit("pre"), opaque("${| REPLY=x; }post")],
     "a\\": [lit("a\\")],
     "": [],
 }
@@ -177,7 +227,34 @@ PIECES = (
     "{a,$}", "{x,=}", "{~,a}", "a", "pre", "=", ":", "/", "~", "*", "?", "[", "]", "{", "}", ",", "..", "$x", "${x}",
     "${x:-y}", "$(printf x)", "`printf x`", "$((1+2))", "'q'", '"d"', '"$x"', '"a$x"',
     "$'\\x41'", '$"t"', "\\*", "\\$", "\\\n", "{a,b}", "$", "#", "!", "%", "é", "<(true)",
+    "'/'", '"/"', "\\/", "{,}", "**", "'*'", "\\\\", '"\\\\"', '"${ printf %s x}y; }"',
+    "${| REPLY=x; }",
 )
+# Generated paths (#73), over names the bash check creates (`PATH_FILES`): a component
+# is a name, a glob or an unquoted expansion, maybe followed by a quoted pattern
+# character (which an expansion's trailing `\` may turn into a pattern), a quoted name or
+# an empty brace alternative; a separator is a `/` written any way.
+NAMES = ("d", "e", "", "")
+COMPONENT_HEADS = ("d", "e", "?", "*", "**", "$x", "${x}", '"$x"')
+COMPONENT_TAILS = (
+    "", "", "", "", "", '"*"', "'*'", "\\*", '"?"', "'['", '"]"', "\\\\", '"\\\\"', '""', "'e'", "{,}",
+)
+SEPARATORS = ("/", "//", "'/'", '"/"', "\\/", '"/"/', "'//'", "{,}/", "/{,}")
+
+
+def _generated_paths(count: int, seed: int) -> list[str]:
+    rng = random.Random(seed)
+
+    def component() -> str:
+        return rng.choice(NAMES) + rng.choice(COMPONENT_HEADS) + rng.choice(COMPONENT_TAILS)
+
+    words = []
+    for _ in range(count):
+        word = component()
+        for _ in range(rng.randint(1, 3)):
+            word += rng.choice(SEPARATORS) + component()
+        words.append(word)
+    return words
 
 
 def _generated(count: int, seed: int) -> list[str]:
@@ -185,7 +262,7 @@ def _generated(count: int, seed: int) -> list[str]:
     return ["".join(rng.choice(PIECES) for _ in range(rng.randint(1, 6))) for _ in range(count)]
 
 
-@pytest.mark.parametrize("source", list(EXAMPLES) + _generated(3000, 56))
+@pytest.mark.parametrize("source", list(EXAMPLES) + _generated(3000, 56) + _generated_paths(500, 73))
 def test_word_parts_invariants(source):
     """The parts cover the source in order; a word is literal exactly when every part is;
     then their text is the word's text; an unresolved part carries no text."""
@@ -211,7 +288,11 @@ def test_word_parts_nesting_is_bounded():
 
 # Values each variable takes in the bash check: splitting, glob and brace characters.
 VALUES = ("", "a b", "[", "]", "*", "?", "{a,b}", "~", "'", '"', "\\", "PRE")
-FILES = ("m", "a", "abc", "preApost", "x", "q", "parent/leaf")
+FILES = ("m", "a", "abc", "preApost", "x", "q", "parent/leaf", "pa/leaf", "pa/sub/f", "a\\b")
+# Files the generated paths match (`_generated_paths`), some under names that end in `\`.
+PATH_FILES = tuple("/".join(names) for names in itertools.product("de", repeat=3)) + (
+    "d\\e/e", "e\\e/d", "d/d\\e/e", "e/e\\e/d",
+)
 # Options a trusted line may set (ADR-0010) that change what pathname expansion makes.
 OPTIONS = ("", "shopt -s globstar; ")
 
@@ -236,10 +317,26 @@ def _bash_fields(
     return run.stdout.split("\0")[:-1]
 
 
+def _may_start_at_root(source: str) -> bool:
+    """Whether bash may read the word as an absolute path: its first literal text starts
+    with `/`, or a part before it that may give nothing or a `/` holds one or is one."""
+    for part in bashwalker.word_parts(source):
+        if part.literal:
+            if part.text:
+                return part.text.startswith("/")
+        elif "/" in part.source or part.source[0] in "~<>":
+            return True
+        elif part.source[0] not in "$`{\"":
+            return False  # a glob, which gives at least one character
+    return False
+
+
 # A word never starts with an unquoted `#`, which starts a comment; one that starts with
 # `/` would glob the whole file system.
 BASH_WORDS = [
-    s for s in list(EXAMPLES) + _generated(150, 191) if s and "\n" not in s and s[0] not in "#/"
+    s
+    for s in list(EXAMPLES) + _generated(150, 191) + _generated_paths(400, 73)
+    if s and "\n" not in s and s[0] != "#" and not _may_start_at_root(s)
 ]
 
 
@@ -248,9 +345,10 @@ def test_literal_parts_appear_in_what_bash_makes(tmp_path):
     """Against the real bash: whatever the variables hold, every literal part's text
     appears, in order, in the fields bash makes of the word (joined), and a word with only
     literal parts is exactly their text."""
-    for name in FILES:
-        (tmp_path / name).parent.mkdir(exist_ok=True)
+    for name in FILES + PATH_FILES:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).touch()
+    failures = []
     for source, options in itertools.product(BASH_WORDS, OPTIONS):
         literals = [p.text for p in bashwalker.word_parts(source) if p.literal]
         for x, y in zip(VALUES + ("**",), VALUES[3:] + VALUES[:3] + ("**",)):
@@ -258,14 +356,23 @@ def test_literal_parts_appear_in_what_bash_makes(tmp_path):
             fields = _bash_fields(tmp_path, source, values, options)
             if fields is None:
                 continue  # bash refused the word (`${x:?}`-like errors, bad substitution)
+            if source.count("{") == 1 and "{,}" in source and len(fields) % 2 == 0:
+                # `{,}` makes two words alike, which bash expands alike: each half of the
+                # fields holds the literal parts (`parent/**{,}/leaf`, #73).
+                fields = fields[: len(fields) // 2]
             joined = "".join(fields)
             at = 0
             for text in literals:
                 found = joined.find(text, at)
-                assert found >= 0, (source, values, fields, literals)
+                if found < 0:
+                    failures.append((options, source, values["x"], fields, literals))
+                    break
                 at = found + len(text)
-            if bashwalker.make_word(source).literal:
-                assert fields == ["".join(literals)], (source, fields)
+            if bashwalker.make_word(source).literal and fields != ["".join(literals)]:
+                failures.append((options, source, values["x"], fields, literals))
+    # One failure per word and option is enough to show it.
+    shown = {(f[0], f[1]): f for f in failures}
+    assert not shown, "\n".join(map(repr, shown.values()))
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash on PATH")

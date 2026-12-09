@@ -281,7 +281,10 @@ def test_assignment_to_a_non_identifier_is_a_command_and_untrusted(name):
 
     def run(text: str) -> subprocess.CompletedProcess:
         return subprocess.run(
-            ["bash", "--norc", "--noprofile", "-c", text], env={"PATH": "/usr/bin:/bin"},
+            # The bash first on the caller's PATH (CI's matrix bash), not the system one
+            # the restricted PATH would find.
+            [oracle._tool("bash"), "--norc", "--noprofile", "-c", text],
+            env={"PATH": "/usr/bin:/bin"},
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10,
         )
 

@@ -61,4 +61,4 @@ Your reasons are posted publicly on the issue. Never repeat a log line, path, co
 
 ## Reasons
 
-Give one short sentence for each of type, severity, reach and area, and one for the overrides (say which apply and why, or "none apply"). Each sentence is under 200 characters, plain English, no Markdown.
+Give one full sentence for each of type, severity, reach and area, and one for the overrides. Each sentence is 8 to 30 words and under 200 characters, plain English, no Markdown, and says what about the issue leads to the choice, in general terms. A bare label name ("major", "bug", "walker") or a fragment such as "none apply" is not a reason; the workflow discards any reason under three words. For the overrides, say which apply and why, or why none of them do.

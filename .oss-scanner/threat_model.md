@@ -125,8 +125,10 @@ request (draft proposal 0001). Releases older than 5.0 are not supported.
   read, any indirect `${!name}` and any `coproc` are flagged. Arithmetic run by `eval`, `source` or a
   callback is the caller's (the walker reports those commands, not what they run); a
   hidden command reached through arithmetic in one line otherwise is in scope.
-- Wrong stdin and prefix facts for `PATH=… $(true)` (#28), first reported as nl-shell#212. Known;
-  variants beyond it are in scope.
+- An assignment before command words that may all expand to nothing (`PATH=… $(true)`,
+  #28, first reported as nl-shell#212) is reported `standalone`, since bash then runs no
+  command and keeps it in the shell; before 0.2 it was a `prefix`. Only a literal word
+  proves a command runs. A `prefix` role bash does not agree with is in scope.
 - What a command runs later (`eval`'s argument, `source`d files, `python -c`, aliases,
   functions defined elsewhere) is not in the line. The walker reports the command, not
   what it runs.

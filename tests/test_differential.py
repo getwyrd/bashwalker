@@ -273,6 +273,28 @@ def test_bash_xtracefd_closes_a_terminal_stdin_and_is_untrusted():
     assert bashwalker.walk(line).untrusted, line
 
 
+@pytest.mark.parametrize("name", ["сurl", "aс", "éa", "1a"])
+def test_assignment_to_a_non_identifier_is_a_command_and_untrusted(name):
+    # #57: bash runs `NAME=1 echo x` as the command `NAME=1` when NAME is not an
+    # identifier; the grammar reads it as a prefix assignment to `echo`.
+    import subprocess
+
+    def run(text: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            # The bash first on the caller's PATH (CI's matrix bash), not the system one
+            # the restricted PATH would find.
+            [oracle._tool("bash"), "--norc", "--noprofile", "-c", text],
+            env={"PATH": "/usr/bin:/bin"},
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10,
+        )
+
+    line = f"{name}=1 echo ran"
+    ran = run(line)
+    assert (ran.returncode, ran.stdout) == (127, "")  # command not found: `NAME=1`
+    assert run("v=1 echo ran").stdout == "ran\n"
+    assert any("not a bash identifier" in f for f in bashwalker.walk(line).untrusted), line
+
+
 def test_generated_lines_agree_with_the_oracles():
     failures = {}
     for text in generated():

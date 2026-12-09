@@ -927,6 +927,7 @@ CONSTRUCT_WORDS = {
     "[[ x =~ ($'a\\'b') ]]": [("test_operand", "x", True), ("test_regex", "(a'b)", False)],
     "[[ x =~ ($'a$b'c) ]]": [("test_operand", "x", True), ("test_regex", "(a$bc)", False)],
     "[[ x =~ ${v:-<} ]]": [("test_operand", "x", True), ("test_regex", "${v:-<}", False)],
+    "[[ x =~ ${v:-\"{\"} ]]": [("test_operand", "x", True), ("test_regex", "${v:-{}", False)],
     "[[ x =~ (${v}<) ]]": [("test_operand", "x", True), ("test_regex", "(${v}<)", False)],
     "[[ x =~ (<a>) ]]": [("test_operand", "x", True), ("test_regex", "(<a>)", False)],
     "[[ x =~ ((<)|b) ]]": [("test_operand", "x", True), ("test_regex", "((<)|b)", False)],
@@ -988,6 +989,33 @@ def test_heredoc_body_starts_after_the_line_its_operator_is_on(command):
     assert bodies[0] == "hello\n", (command, bodies)
     feeds = [r.feed for r in walked.redirects if r.kind == "heredoc_redirect"]
     assert feeds[0].kind == "unknown" or feeds[0].value == "hello\n", (command, feeds)
+
+
+@pytest.mark.parametrize(
+    ("command", "words", "stdin"),
+    [
+        # bash 5.3 runs `printf '[%s]' 'a<newline>b'` and `cat x y`: the words after the
+        # delimiter are the command's, which the grammar hangs under the here-doc (#74).
+        ('printf "[%s]" <<E "a\nb"\nhello\nE', ["printf", "[%s]", "a\nb"], "hello\n"),
+        ("cat <<E x y\nhello\nE", ["cat", "x", "y"], "hello\n"),
+        ("cat <<E x\"y\"z\nhello\nE", ["cat", "xyz"], "hello\n"),
+        ("cat >f <<E x\nhi\nE", ["cat", "x"], "hi\n"),
+        # The feed keeps the body's leading blanks (bash sends `  hello\n`).
+        ('cat <<E | tr "a\nb" z\n  hello\nE', ["cat"], "  hello\n"),
+    ],
+)
+def test_words_after_a_heredoc_delimiter_stay_the_commands(command, words, stdin):
+    walked = bashwalker.walk(command)
+    assert walked.untrusted == (), command
+    (invocation,) = [i for i in walked.invocations if i.words[0].text == words[0]]
+    assert [w.text for w in invocation.words] == words
+    assert invocation.stdin == bashwalker.Stdin("literal", stdin)
+
+
+def test_words_after_a_heredoc_delimiter_with_no_command_are_untrusted():
+    # bash 5.3: `{ cat; } <<E x` is a syntax error.
+    found = bashwalker.walk("{ cat; } <<E x\nhi\nE").untrusted
+    assert any("no command to take them" in f for f in found), found
 
 
 def test_heredoc_body_after_a_comment_ending_in_a_backslash():

@@ -1915,10 +1915,15 @@ def _regex_unproven(text: str) -> bool:
             # A parameter expansion is read whole (`${v:-<}`): skip to its closing brace.
             # Inside parentheses bash pairs the parentheses in it too (`(${v:-(})` is an
             # error), so there it is scanned like the rest.
-            braces, i = 1, i + 2
+            braces, i, inner = 1, i + 2, ""  # inner: the quote open in the expansion
             while i < len(text) and braces:
-                if text[i] == "\\":
+                if text[i] == "\\" and inner != "'":
                     i += 1
+                elif inner:
+                    if text[i] == inner:
+                        inner = ""
+                elif text[i] in "'\"":
+                    inner = text[i]  # a quoted brace does not count (`${v:-"{"}`)
                 elif text[i] == "{":
                     braces += 1
                 elif text[i] == "}":
@@ -2456,6 +2461,7 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
     nested: list[Redirect] = []
     nested_substitutions = False
     piped = False
+    arguments: list[list[int]] = []  # words of the command after the delimiter
     for i, child in enumerate(node.children):
         fname = node.field_name_for_child(i)
         if not child.is_named:
@@ -2481,6 +2487,13 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
             walker.visit(child, ctx, depth + 1)
         else:
             # The rest of the command line, which tree-sitter hangs under the here-doc.
+            # Its words are the command's (`cat <<E x y` runs `cat x y`), as after a file
+            # redirect's target; pieces with no space between them are one word (#74).
+            if fname == "argument" and not piped:
+                if arguments and arguments[-1][1] == child.start_byte:
+                    arguments[-1][1] = child.end_byte
+                else:
+                    arguments.append([child.start_byte, child.end_byte])
             if piped or child.type == "pipeline":
                 rest = PIPE
             elif ctx.stdin.kind == "pipe":
@@ -2518,6 +2531,8 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
         heredoc_operator=True,
         start=node.start_byte,
     )
+    if arguments:
+        walker.operands[id(record)] = [(a, b) for a, b in arguments]
     walker.layer.redirects.append(record)
     return [record, *nested]
 

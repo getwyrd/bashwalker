@@ -8,4 +8,5 @@ Name files after what they show, for example `c4-context.mermaid`, `c4-container
 Example: wyrd's
 [diagrams](https://github.com/getwyrd/wyrd/tree/main/docs/design/architecture/diagrams).
 
-`c4-context.mermaid` below is a starting point for §3; replace it with the real system.
+`c4-context.mermaid` is the C4 context diagram: bashwalker, its callers and the pinned
+grammar. §3.1 shows the same context, with the test oracles added.

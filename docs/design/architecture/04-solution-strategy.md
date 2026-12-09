@@ -33,7 +33,7 @@ or runs over its budget is refused (Rule 5, §8.4).
 | Hostile input as denial of service | Rule 5: size cap before parsing, work and depth budgets | §8.4 |
 | Lines that mean different things in different bash versions | **[OPEN]** Facts that hold for every bash version the caller names | Draft proposal 0001 |
 
-All four ADRs are Proposed.
+All five ADRs are Proposed.
 
 ## 4.3 Build strategy
 
@@ -43,7 +43,7 @@ scratch:
 1. Take the gate's shell layer out as its own package, keeping only facts (ADR-0007).
 2. Harden it through review and the differential test.
 3. Release v0.1.0, then v0.1.1 with the arithmetic rule (ADR-0009), v0.1.2 with the
-   line-reading options rule (ADR-0010), v0.1.3 with the `enable` rule (#34), and v0.1.4
-   with the `BASH_XTRACEFD` rule (#35).
+   line-reading options rule (ADR-0010), v0.1.3 with the `enable` rule (#34), v0.1.4
+   with the `BASH_XTRACEFD` rule (#35), and v0.1.5, the first release on PyPI (§7, #24).
 
-Next come PyPI publishing (§7) and bash version support (proposal 0001). §9 has the order.
+Next comes bash version support (proposal 0001). §9 has the order.

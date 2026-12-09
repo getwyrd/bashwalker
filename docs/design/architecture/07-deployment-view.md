@@ -46,7 +46,7 @@ Each job gets only the permissions it needs; only `publish` can reach PyPI and o
 and the `pypi` environment. A caller can check a file with
 `gh attestation verify <file> --repo getwyrd/bashwalker`.
 
-The package runs wherever its two dependencies have wheels: tree-sitter 0.26.0 (a native
+The package runs wherever its two dependencies have wheels: tree-sitter 0.27.0 (a native
 extension) and tree-sitter-bash 0.25.1 (the compiled grammar). It runs inside the caller's
 process and starts nothing. CI tests it on Linux.
 

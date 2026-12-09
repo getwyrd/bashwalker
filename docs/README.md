@@ -17,8 +17,5 @@ requests as the code.
 | [`NAME.md`](NAME.md) | Why the project is called bashwalker. |
 | [`../.oss-scanner/threat_model.md`](../.oss-scanner/threat_model.md) | Short threat-model summary for security reviewers; the full model is architecture §14. |
 
-<!-- Add rows here for anything else the project keeps under docs/, for example a
-     publishing/ folder if the docs are rendered to a website, as wyrd does. -->
-
 New here? Read the [design documentation overview](design/README.md) for how the docs are
 organized and the reading order.

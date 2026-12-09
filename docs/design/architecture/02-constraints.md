@@ -13,7 +13,7 @@ tags:
 
 - **Python 3.11 or newer,** so that tools on older supported Pythons can embed it. CI runs
   the suite on 3.11 and 3.14 (`python-3-11`, `gate`).
-- **tree-sitter 0.26.0 and tree-sitter-bash 0.25.1, pinned exactly** (`pyproject.toml`).
+- **tree-sitter 0.27.0 and tree-sitter-bash 0.25.1, pinned exactly** (`pyproject.toml`).
   Every fact depends on how this grammar reads bash, so a new grammar release changes
   bashwalker's behaviour. It reaches users only through a reviewed pin change, and callers
   pin bashwalker exactly for the same reason.

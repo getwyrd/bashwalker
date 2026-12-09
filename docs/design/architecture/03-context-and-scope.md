@@ -18,7 +18,7 @@ graph LR
     author(["Line author<br/>model, agent or person"])
     caller["Caller<br/>e.g. a shell's policy gate,<br/>an agent's command guard"]
     bw["bashwalker<br/>walk(line) → Walk"]
-    ts["tree-sitter 0.26.0 +<br/>tree-sitter-bash 0.25.1<br/>(pinned)"]
+    ts["tree-sitter 0.27.0 +<br/>tree-sitter-bash 0.25.1<br/>(pinned)"]
     bash["bash<br/>(run by the caller)"]
     oracles["bash 5.1–5.3, shfmt, bubblewrap<br/>(tests only)"]
 

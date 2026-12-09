@@ -1891,21 +1891,42 @@ def _test_words_split(
 
 def _regex_unproven(text: str) -> bool:
     """Whether bash may read a regex word otherwise than as one word: it holds a ``<`` or
-    ``>`` outside quotes, not escaped and not inside parentheses (it ends the word there),
-    or parentheses bash does not pair (a syntax error). bash pairs every unquoted,
-    unescaped ``(`` and ``)``, also inside a bracket expression (`[[ x =~ [(] ]]` is an
-    error)."""
-    i, quote, depth, angle = 0, "", 0, False
+    ``>`` outside quotes, not escaped, not in a ``${…}`` and not inside parentheses (it
+    ends the word there), or parentheses bash does not pair (a syntax error). bash pairs
+    every unquoted, unescaped ``(`` and ``)``, also inside a bracket expression
+    (`[[ x =~ [(] ]]` is an error)."""
+    i, quote, depth, angle = 0, "", 0, False  # quote: "'", '"' or "ansi" (`$'…'`)
     while i < len(text):
         c = text[i]
         if c == "\\" and quote != "'":
-            i += 2  # also in `$'…'`, which `quote` marks as "$"
+            i += 2
             continue
         if quote:
-            if c == quote or (quote == "$" and c == "'"):
+            if c == {"ansi": "'"}.get(quote, quote):
                 quote = ""
+        elif c == "$" and text[i + 1 : i + 2] == "$":
+            i += 2  # `$$`, the shell's process ID: the next `{` or `'` is not a `$`'s
+            continue
+        elif c == "$" and text[i + 1 : i + 2] == "[":
+            return True  # `$[…]` arithmetic, which bash reads to its `]`
         elif c == "$" and text[i + 1 : i + 2] == "'":
-            quote, i = "$", i + 1
+            quote, i = "ansi", i + 1
+        elif c == "$" and text[i + 1 : i + 2] == "{" and not depth:
+            # A parameter expansion is read whole (`${v:-<}`): skip to its closing brace.
+            # Inside parentheses bash pairs the parentheses in it too (`(${v:-(})` is an
+            # error), so there it is scanned like the rest.
+            braces, i = 1, i + 2
+            while i < len(text) and braces:
+                if text[i] == "\\":
+                    i += 1
+                elif text[i] == "{":
+                    braces += 1
+                elif text[i] == "}":
+                    braces -= 1
+                i += 1
+            if braces:
+                return True
+            continue
         elif c in "'\"":
             quote = c
         elif c == "(":

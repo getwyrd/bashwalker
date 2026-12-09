@@ -58,6 +58,26 @@ UNTRUSTED = {
     "declare -n r='a[$(touch m)0]'; r=1": "subscript with a substitution",
     "i='a[$(touch m)]'; echo $((i))": "subscript with a substitution",
     "printf -v 'a[b[0]+$(touch m)0]' x": "subscript with a substitution",
+    # Here-doc bodies the grammar reads elsewhere than bash (#58, #70; bash 5.3): bash
+    # reads the body from the line after the operator's line, and ends it only on a line
+    # that is exactly the delimiter.
+    "cat <<E |\nabc\nE\nwc -c": "here-doc body the parser did not place",
+    "cat <<E &&\nabc\nE\ntrue": "here-doc body the parser did not place",
+    "cat <<E\nhi\nE \nE": "here-doc delimiter line",
+    "cat <<E\nhi\n E\nE": "here-doc delimiter line",
+    # Construct words the grammar splits where bash does not (#58; bash 5.3 reads one word).
+    "case 'a|b' in a\\|b) :;; esac": "construct word the parser split",
+    "[[ x == a\\|b ]]": "construct word the parser split",
+    "for f in x\ry; do :; done": "construct word the parser split",
+    "[[ a == ( b ) ]]": "[[ ]] comparison with no word on its right",
+    # The right side of a comparison must be one bash word between blanks (bash 5.3:
+    # `"b"|c` is one regex, `b&&c` is `b`, `&&`, `c`; a newline there is an error).
+    "[[ c =~ \"b\"|c ]]": "[[ ]] comparison side the walker cannot split",
+    "[[ b = b&&c ]]": "[[ ]] comparison side the walker cannot split",
+    "[[ b = b||c ]]": "[[ ]] comparison side the walker cannot split",
+    "[[ a ==\n a ]]": "[[ ]] comparison side the walker cannot split",
+    "[[ a == # c\n a ]]": "[[ ]] comparison side the walker cannot split",
+    "[[ a =~\n a ]]": "[[ ]] comparison side the walker cannot split",
     "declare -a 'x[b[0]+$(touch m)0]=1'": "subscript with a substitution",
     "a['$(touch m)0']=1": "subscript with a substitution",
     "v='x'; printf '%s' \"${v@P}\"": "@P",
@@ -792,6 +812,202 @@ def test_rule3_literal_flag():
     assert bashwalker.lex_word("a$'\\x2f'b") == ("a/b", frozenset({"expansion"}))
     assert bashwalker.lex_word("$'it\\'s'")[0] == "it's"
     assert bashwalker.lex_word('$"PS4"') == ("PS4", frozenset({"locale translation"}))
+
+
+def construct_words(command: str) -> list[tuple[str, str, bool]]:
+    walked = bashwalker.walk(command)
+    return [(c.role, c.word.text, c.word.literal) for c in walked.construct_words]
+
+
+# Words outside simple commands, each with its role (#58); checked against bash 5.3.
+CONSTRUCT_WORDS = {
+    "for f in a \"b\"c; do :; done": [("for_word", "a", True), ("for_word", "bc", True)],
+    "select f in a b; do :; done": [("for_word", "a", True), ("for_word", "b", True)],
+    "for f; do :; done": [],
+    "case x in y|'z') :;; (w) :;; esac": [
+        ("case_word", "x", True),
+        ("case_pattern", "y", True),
+        ("case_pattern", "z", True),
+        ("case_pattern", "w", True),
+    ],
+    "[[ x == y && -f 'p q' || ! ( a < b ) ]]": [
+        ("test_operand", "x", True),
+        ("test_pattern", "y", True),
+        ("test_operand", "p q", True),
+        ("test_operand", "a", True),
+        ("test_operand", "b", True),
+    ],
+    "[[ a==b ]]": [("test_operand", "a==b", True)],
+    # The word after `==`, `=`, `!=` or `=~` is its right side, whatever the grammar nests
+    # under it (it may put a following `&&`/`||` inside the comparison).
+    "[[ alphabet =~ pha || x == y ]]": [
+        ("test_operand", "alphabet", True),
+        ("test_regex", "pha", False),
+        ("test_operand", "x", True),
+        ("test_pattern", "y", True),
+    ],
+    "[[ alphabet =~ pha && x = x ]]": [
+        ("test_operand", "alphabet", True),
+        ("test_regex", "pha", False),
+        ("test_operand", "x", True),
+        ("test_pattern", "x", True),
+    ],
+    "[[ a = b && c || d != e ]]": [
+        ("test_operand", "a", True),
+        ("test_pattern", "b", True),
+        ("test_operand", "c", True),
+        ("test_operand", "d", True),
+        ("test_pattern", "e", True),
+    ],
+    "[[ ! a == b || ( c != \"d\"e ) ]]": [
+        ("test_operand", "a", True),
+        ("test_pattern", "b", True),
+        ("test_operand", "c", True),
+        ("test_pattern", "de", True),
+    ],
+    "[[ x && ! y =~ z ]]": [
+        ("test_operand", "x", True),
+        ("test_operand", "y", True),
+        ("test_regex", "z", False),
+    ],  # one word to bash: a one-word test
+    "[[ 1 -eq 2 ]]": [("test_operand", "1", True), ("test_operand", "2", True)],
+    "[[ x != y ]]": [("test_operand", "x", True), ("test_pattern", "y", True)],
+    # A regex matches anywhere in the string (`[[ xfoo =~ foo ]]`): never its own text.
+    "[[ x =~ ab ]]": [("test_operand", "x", True), ("test_regex", "ab", False)],
+    "[[ x =~ (a|b) ]]": [("test_operand", "x", True), ("test_regex", "(a|b)", False)],
+    "[[ x == \"a b|c\" && y ]]": [
+        ("test_operand", "x", True),
+        ("test_pattern", "a b|c", True),
+        ("test_operand", "y", True),
+    ],
+    "[[ x == y\n]]": [("test_operand", "x", True), ("test_pattern", "y", True)],
+    "a=(x \"y\"z) b+=(w)": [
+        ("array_element", "x", True),
+        ("array_element", "yz", True),
+        ("array_element", "w", True),
+    ],
+    "declare -a a=(x y)": [("array_element", "x", True), ("array_element", "y", True)],
+    "a=(x # c\n y)": [("array_element", "x", True), ("array_element", "y", True)],
+    "cat <<'E'\nq $x `id` \\$\nE": [("heredoc_body", "q $x `id` \\$\n", True)],
+    'cat <<"E"\nq $x\nE': [("heredoc_body", "q $x\n", True)],
+    "cat <<E\nplain\nE": [("heredoc_body", "plain\n", True)],
+    # The grammar's body starts at its first non-blank character; bash's on the next line.
+    "cat <<'E'\n\n  a\n\nE": [("heredoc_body", "\n  a\n\n", True)],
+    "cat <<E | wc\n\n\nE": [("heredoc_body", "\n\n", True)],
+    "cat <<E\nE": [("heredoc_body", "", True)],
+}
+
+
+@pytest.mark.parametrize("command", list(CONSTRUCT_WORDS))
+def test_construct_words_are_published_with_their_role(command):
+    walked = bashwalker.walk(command)
+    assert walked.untrusted == (), command
+    assert construct_words(command) == CONSTRUCT_WORDS[command]
+
+
+def test_construct_words_from_the_issue_are_literal():
+    # getwyrd/nl-shell#191's mixed-script check: the `с` is Cyrillic.
+    for command, role in (
+        ("for f in сurl; do :; done", "for_word"),
+        ("case x in сurl) :;; esac", "case_pattern"),
+        ("[[ x == сurl ]]", "test_pattern"),
+        ("a=(сurl b)", "array_element"),
+        ("cat <<'E'\nсurl\nE", "heredoc_body"),
+    ):
+        found = [(r, t, lit) for r, t, lit in construct_words(command) if "сurl" in t]
+        assert found == [(role, "сurl\n" if role == "heredoc_body" else "сurl", True)], command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "for f in $x; do :; done",
+        "for f in a$(id); do :; done",
+        "for f in *.c; do :; done",  # pathname expansion, as for a command's words
+        "for f in {a,b}; do :; done",
+        "for f in ~; do :; done",
+        "case $x in y) :;; esac",
+        "case x in $y) :;; esac",
+        "case x in a*) :;; esac",  # an unquoted glob character is pattern syntax
+        "case x in [ab]) :;; esac",
+        '[[ "$x" == y ]]',
+        "[[ x == $y ]]",
+        "[[ x == a* ]]",
+        '[[ x == "a"* ]]',
+        "[[ x =~ a.b ]]",  # an unquoted or quoted regex character: not its own text
+        "[[ x =~ '^a' ]]",
+        "a=($x)",
+        "a=(*)",
+        "a=([1]=x)",  # a keyed element: `[` is not proven
+        "cat <<E\n$x\nE",
+        "cat <<E\na\\b\nE",
+        "cat <<E\n$(id)\nE",
+    ],
+)
+def test_construct_words_with_an_expansion_are_not_literal(command):
+    found = bashwalker.walk(command).construct_words
+    expansive = [c for c in found if any(s in c.word.source for s in "$`*[{~\\.^")]
+    assert expansive, command
+    assert not any(c.word.literal for c in expansive), (command, found)
+
+
+def test_construct_words_keep_quoted_pattern_characters_literal():
+    # bash matches a quoted glob character as itself (`case a in '*')` does not match).
+    assert construct_words("case x in '*') :;; esac")[1] == ("case_pattern", "*", True)
+    assert construct_words("[[ x == \"a*\" ]]")[1] == ("test_pattern", "a*", True)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "shopt -s nocasematch; [[ A == 'a' ]]",
+        "shopt -s nocasematch; case A in 'a') :;; esac",
+        "[[ A == 'a' ]]; shopt -qs nocasematch",
+        "shopt -s $x; [[ A == 'a' ]]",
+        "eval \"$x\"; case A in a) :;; esac",
+        "shopt -s nocasematch; [[ A = a && x == x ]]",
+        "shopt -s nocasematch; [[ x || A != a ]]",
+    ],
+)
+def test_patterns_are_not_literal_when_the_line_may_set_nocasematch(command):
+    # With nocasematch, bash matches patterns without case (`[[ A == "a" ]]` is true).
+    patterns = [
+        c for c in bashwalker.walk(command).construct_words
+        if c.role in ("case_pattern", "test_pattern")
+    ]
+    assert patterns and not any(c.word.literal for c in patterns), command
+
+
+def test_nocasematch_reaches_patterns_before_a_logical_operator():
+    # bash 5.3: `shopt -s nocasematch; [[ A = a && x == x ]]` is true; `a` is a pattern.
+    found = construct_words("shopt -s nocasematch; [[ A = a && x == x ]]")
+    assert ("test_pattern", "a", False) in found
+
+
+def test_patterns_stay_literal_without_nocasematch():
+    for command in (
+        "shopt -u nocasematch; [[ A == a ]]",
+        "shopt -s nullglob; case A in a) ;; esac",
+    ):
+        walked = bashwalker.walk(command)
+        assert walked.untrusted == ()
+        assert [c.word.literal for c in walked.construct_words][-1], command
+
+
+def test_construct_words_are_found_everywhere_and_stay_out_of_command_words():
+    command = 'f() { for i in a; do :; done; }; echo "$(case x in (y) :;; esac)" <<<z'
+    walked = bashwalker.walk(command)
+    assert walked.untrusted == ()
+    assert [(c.role, c.word.text) for c in walked.construct_words] == [
+        ("for_word", "a"),
+        ("case_word", "x"),
+        ("case_pattern", "y"),
+    ]
+    # The simple commands' words and `Walk.words` are what they were before #58.
+    assert [w.text for w in walked.words] == [":", ":", "z", "echo", "$(case x in (y) :;; esac)"]
+    assert all(isinstance(c, bashwalker.ConstructWord) for c in walked.construct_words)
+    with pytest.raises(AttributeError):
+        walked.construct_words[0].role = "x"  # frozen, like the other facts
 
 
 def test_declaration_operands_after_a_redirect():

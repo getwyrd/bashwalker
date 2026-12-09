@@ -193,6 +193,43 @@ class Assignment:
 
 
 @dataclass(frozen=True)
+class ConstructWord:
+    """One word of a construct other than a simple command, with its syntactic role (#58).
+
+    ``role`` is one of:
+
+    - ``for_word``: a word of a ``for``/``select`` list (``for f in a b``);
+    - ``case_word``: the word a ``case`` statement matches (``case x in``);
+    - ``case_pattern``: a ``case`` pattern (``a|b)`` gives two);
+    - ``test_operand``: an operand of ``[[ … ]]``, other than the two below;
+    - ``test_pattern``: the right-hand side of ``==``, ``=`` or ``!=`` in ``[[ … ]]``;
+    - ``test_regex``: the right-hand side of ``=~`` in ``[[ … ]]``;
+    - ``array_element``: an element of an array assignment (``a=(x y)``), keyed or not;
+    - ``heredoc_body``: a here-doc's body, as bash reads it, every line up to the
+      delimiter line.
+
+    ``word.literal`` is Rule 3's flag, as for a simple command's words: a word with an
+    expansion is published, but never as literal. Where the role makes the word a
+    pattern, a literal word also matches only its own text: an unquoted glob character
+    (``*``, ``?``, ``[``) makes it not literal, as everywhere (a quoted one is literal,
+    ``'*'`` matches only ``*``); no ``case_pattern`` or ``test_pattern`` is literal when the
+    line may turn on ``nocasematch`` (``shopt -s nocasematch``, a ``shopt`` word the walker
+    cannot read, or code it does not see), and a ``test_regex`` is never literal (it
+    matches anywhere in the string). A glob character makes a word not literal also where
+    bash does no pathname expansion (a ``case_word``, a ``test_operand``), which is the
+    worst case. A word the grammar splits where bash does not (``a\\|b)``, a carriage
+    return between pieces) makes the tree untrusted (Rule 1). A ``heredoc_body`` is
+    literal when its delimiter is quoted (``<<'E'``), or unquoted with no ``$``, `` ` ``
+    or ``\\`` in the body, with the ``<<`` operator; its ``text`` and ``source`` are the
+    body as written. A body the grammar places elsewhere than bash (after ``|`` and a line
+    break, or ended on a line that is not exactly the delimiter) makes the tree untrusted.
+    """
+
+    role: str
+    word: Word
+
+
+@dataclass(frozen=True)
 class Redirect:
     """One redirect, as written. Whether it is allowed is the caller's policy.
 
@@ -246,6 +283,9 @@ class Walk:
     redirects: list[Redirect] = field(default_factory=list)
     process_substitutions: int = 0
     words: list[Word] = field(default_factory=list)
+    # Words outside simple commands, in the order the walk meets them (#58). They are not
+    # in `words`.
+    construct_words: list[ConstructWord] = field(default_factory=list)
 
 
 # --- Rule 3: the literal flag --------------------------------------------------------
@@ -956,6 +996,41 @@ def _quoted_heredoc(body: tree_sitter.Node) -> bool:
 _IDENTIFIER = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*")
 
 
+def _heredoc_start(redirect: tree_sitter.Node, source: bytes) -> int | None:
+    """Where bash starts reading a here-doc's body: on the line after the operator's
+    line, after its first newline (a here-doc before `|` or `&&` and a line break too)."""
+    for child in redirect.children:
+        if child.type == "heredoc_start":
+            newline = source.find(b"\n", child.end_byte)
+            return None if newline < 0 else newline + 1
+    return None
+
+
+def _misplaced_heredoc(redirect: tree_sitter.Node, source: bytes) -> str | None:
+    """Why the grammar's here-doc body is not the one bash reads, or None. bash reads it
+    from the line after the operator's (`cat <<E |` then a line break: the grammar takes
+    the body for the next command) and ends it on the first line that is exactly the
+    delimiter (not `E ` or ` E`)."""
+    parts = {c.type: c for c in redirect.children}
+    start = _heredoc_start(redirect, source)
+    body, end = parts.get("heredoc_body"), parts.get("heredoc_end")
+    if start is None or end is None:
+        return None
+    first = body.start_byte if body is not None else end.start_byte
+    if first < start or source[start:first].strip(b" \t\n"):
+        return "here-doc body the parser did not place where bash reads it"
+    delimiter = lex_word(parts["heredoc_start"].text.decode("utf-8", "surrogatepass"))[0]
+    lines = source[start : end.start_byte].decode("utf-8", "surrogatepass").split("\n")
+    if (
+        end.start_byte != start and source[end.start_byte - 1 : end.start_byte] != b"\n"
+        or source[end.end_byte : end.end_byte + 1] not in (b"", b"\n")
+        or end.text.decode("utf-8", "surrogatepass") != delimiter
+        or delimiter in lines[:-1]
+    ):
+        return "here-doc delimiter line bash does not end the body on"
+    return None
+
+
 def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]:
     """Rule 1. The features that make the tree untrusted (empty means trusted)."""
     root = tree.root_node
@@ -977,6 +1052,9 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
                 note("here-doc delimiter is not a plain or fully quoted word")
         if node.type == "heredoc_redirect":
             heredocs.append(node)
+            misplaced = _misplaced_heredoc(node, source)
+            if misplaced:
+                note(misplaced)
         # tree-sitter-bash parses neither of these backtick forms; bash runs both
         # (nl-shell#213).
         if node.type == "command_substitution" and node.text.startswith(b"`"):
@@ -1398,6 +1476,7 @@ def _test_command(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ())
         walker.layer.redirects.append(record)
         loose.append(record)
     if not _is_bracket_test(node):
+        _publish(walker, _test_operands(walker, node))
         _children(walker, node, ctx, depth, bound)
         return
 
@@ -1451,6 +1530,181 @@ def _test_command(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ())
         )
     )
     walker.spans.append((node.start_byte, node.end_byte, _may_rerun(node)))
+
+
+# The `[[ … ]]` operators whose right-hand side is a pattern (`=~` takes a regex).
+_PATTERN_OPERATORS = ("==", "=", "!=")
+
+
+def _publish(walker: Walker, pieces: list[tuple[tree_sitter.Node, str]]) -> None:
+    """Record the words bash reads from ``pieces`` (node, role) as ``ConstructWord``s.
+    Pieces of one role with no space between them are one bash word, as in `_simple`."""
+    groups: list[list] = []
+    for node, role in sorted(pieces, key=lambda p: p[0].start_byte):
+        if node.type == "comment":
+            continue
+        if groups and groups[-1][1] == node.start_byte and groups[-1][2] == role:
+            groups[-1][1] = node.end_byte
+        else:
+            groups.append([node.start_byte, node.end_byte, role])
+    for start, end, role in groups:
+        if not (_metachar_or_edge(walker.source, start - 1)
+                and _metachar_or_edge(walker.source, end)):
+            # `case x in a\|b)` and `for f in x<CR>y`: one word to bash, two pieces in the
+            # tree.
+            walker.note_untrusted("construct word the parser split where bash does not")
+        word = make_word(walker.span(start, end))
+        if role == "test_regex":
+            word = replace(word, literal=False)  # a regex matches more than its own text
+        walker.layer.construct_words.append(ConstructWord(role=role, word=word))
+
+
+def _test_operands(
+    walker: Walker, node: tree_sitter.Node
+) -> list[tuple[tree_sitter.Node, str]]:
+    """The operand nodes of a `[[ … ]]` test, each with its role. Operators are not
+    words; a node the walker does not look through is one operand.
+
+    The roles follow bash's reading, not the tree's nesting: a comparison binds tighter
+    than `&&` and `||`, so its right side is the word right after `==`, `=`, `!=` or
+    `=~`, wherever the grammar hangs it (`[[ a =~ b || c ]]` nests the `||` under the
+    `=~`). A comparison with no word right after it is a syntax error in bash
+    (`[[ a == ( b ) ]]`), so the tree is untrusted."""
+    leaves: list[tree_sitter.Node] = []  # operand nodes and operator tokens
+    stack = list(node.children)  # iterative
+    while stack:
+        n = stack.pop()
+        if n.type in _TEST_EXPRESSIONS:
+            stack.extend(n.children)
+        elif n.type not in ("[[", "]]"):
+            leaves.append(n)
+    leaves.sort(key=lambda n: n.start_byte)
+    found: list[tuple[tree_sitter.Node, str]] = []
+    after: str | None = None  # the comparison operator right before, if any
+    sides: list[tuple[int, tree_sitter.Node]] = []  # (operator end, first piece)
+    operator_end = 0
+    for n in leaves:
+        if n.type == "comment":
+            # `[[ a == # c` then a line break: bash finds no word after `==`. A comment
+            # anywhere in a test is not proven, so the tree is untrusted.
+            walker.note_untrusted("[[ ]] comparison side the walker cannot split")
+            continue
+        operand = n.is_named and n.type != "test_operator"
+        if operand and after is not None:
+            role = {"=~": "test_regex"}.get(after, "test_pattern")
+        elif operand and found and found[-1][0].end_byte == n.start_byte:
+            role = found[-1][1]  # a piece of the word before (`"d"e`)
+        else:
+            role = "test_operand"
+        if after is not None and not operand:
+            walker.note_untrusted("[[ ]] comparison with no word on its right")
+        if operand:
+            found.append((n, role))
+            if after is not None:
+                sides.append((operator_end, n))
+        after = n.type if not operand and n.type in _PATTERN_OPERATORS + ("=~",) else None
+        operator_end = n.end_byte
+    if after is not None:
+        walker.note_untrusted("[[ ]] comparison with no word on its right")
+    if not _test_words_split(walker, found, sides):
+        walker.note_untrusted("[[ ]] comparison side the walker cannot split")
+    return found
+
+
+# Characters that end a `[[ … ]]` word when unquoted: a regex after `=~` runs to the next
+# blank (`"b"|c` is one regex); any other word also ends at an operator (`b&&c` is `b`,
+# `&&`, `c`). `;` and `&` end a regex too, to be safe.
+_TEST_WORD_ENDS = {"test_regex": " \t\n;&", None: " \t\n;&|<>()"}
+
+
+def _test_words_split(
+    walker: Walker,
+    found: list[tuple[tree_sitter.Node, str]],
+    sides: list[tuple[int, tree_sitter.Node]],
+) -> bool:
+    """Whether the operands of a `[[ … ]]` test are split as bash splits them. The
+    walker does not split a word itself, so it proves that each comparison's right side
+    stands between blanks (a newline or comment after the operator is an error in bash)
+    and that no word-level node holds an unquoted character that ends a word there."""
+    source = walker.source
+    starts = {n.id for _, n in sides}
+    for i, (n, role) in enumerate(found):
+        end = n.end_byte
+        for later, _ in found[i + 1 :]:  # pieces of the same word (`"d"e`)
+            if later.start_byte != end:
+                break
+            end = later.end_byte
+        if n.id in starts:
+            operator_end = next(o for o, first in sides if first.id == n.id)
+            if not re.fullmatch(rb"[ \t]+", source[operator_end : n.start_byte]):
+                return False
+            if source[end : end + 1] not in (b" ", b"\t", b"\n"):
+                return False
+        stack = [n]
+        while stack:
+            piece = stack.pop()
+            if piece.type == "concatenation":
+                stack.extend(piece.children)
+            elif piece.type in ("word", "extglob_pattern", "regex") and _unquoted_any(
+                piece.text.decode("utf-8", "surrogatepass"),
+                _TEST_WORD_ENDS.get(role, _TEST_WORD_ENDS[None]),
+            ):
+                return False
+    return True
+
+
+def _unquoted_any(text: str, chars: str) -> bool:
+    """Whether ``text`` holds one of ``chars`` outside quotes and not escaped."""
+    i, quote = 0, ""
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote:
+            if c == quote:
+                quote = ""
+        elif c in "'\"":
+            quote = c
+        elif c in chars:
+            return True
+        i += 1
+    return False
+
+
+def _values(node: tree_sitter.Node, role: str) -> list[tuple[tree_sitter.Node, str]]:
+    return [(child, role) for child in node.children_by_field_name("value")]
+
+
+def _for(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
+    """`for`/`select`: the words of its list, then the loop as any compound command."""
+    _publish(walker, _values(node, "for_word"))
+    _children(walker, node, ctx, depth, bound)
+
+
+def _case(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
+    _publish(walker, _values(node, "case_word"))
+    _children(walker, node, ctx, depth, bound)
+
+
+def _case_item(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
+    _publish(walker, _values(node, "case_pattern"))
+    _children(walker, node, ctx, depth, bound)
+
+
+def _array(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
+    _publish(walker, [(child, "array_element") for child in node.named_children])
+    _children(walker, node, ctx, depth, bound)
+
+
+def _heredoc_text(walker: Walker, body: tree_sitter.Node) -> str:
+    """A here-doc body as bash reads it: from the line after the operator's to the
+    delimiter line. The grammar's body node starts at its first non-blank character, so
+    the start is taken from the source (Rule 1 checks that only blank space is between)."""
+    start = _heredoc_start(body.parent, walker.source) if body.parent is not None else None
+    if start is None or start > body.start_byte:
+        start = body.start_byte
+    return walker.span(start, body.end_byte)
 
 
 def _pipeline(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
@@ -1939,6 +2193,11 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
             feed = Stdin("literal", text)
         elif _PLAIN_DELIMITER.fullmatch(delim) and not any(c in text for c in "$`\\"):
             feed = Stdin("literal", text)
+    if body is not None:
+        # Literal by the same forms as the feed, before a later redirect may consume it.
+        text = _heredoc_text(walker, body)
+        word = Word(text=text, literal=feed.kind == "literal", source=text)
+        walker.layer.construct_words.append(ConstructWord(role="heredoc_body", word=word))
     if nested_substitutions:
         feed = UNKNOWN
     record = Redirect(
@@ -1999,6 +2258,10 @@ HANDLERS.update(
         "declaration_command": _simple,
         "unset_command": _simple,
         "variable_assignment": _assignment,
+        "for_statement": _for,
+        "case_statement": _case,
+        "case_item": _case_item,
+        "array": _array,
         "function_definition": _function,
         "command_substitution": _command_substitution,
         "process_substitution": _process_substitution,
@@ -2094,6 +2357,13 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
         # `enable -n command` makes a later `command x` run a `command` program from PATH,
         # like `hash -p`.
         walker.note_untrusted("enable with a builtin name, which changes what a command name runs")
+    if any(_may_set_nocasematch(i) for i in layer.invocations):
+        # With nocasematch a pattern matches its text in any case (`[[ A == "a" ]]`). It
+        # changes no other fact, so the tree stays trusted (ADR-0010 covers reading).
+        layer.construct_words = [
+            replace(c, word=replace(c.word, literal=False)) if c.role in _PATTERN_ROLES else c
+            for c in layer.construct_words
+        ]
     if walker.operands:
         # Words after a redirect target with no simple command to take them
         # (`{ cat; } <a b`, a syntax error in bash): the tree is not bash's.
@@ -2345,6 +2615,25 @@ def _set_changes_reading(args: list[Word]) -> bool:
             elif letter not in _SET_LETTERS_SAFE[sign]:
                 return True
     return False
+
+
+_PATTERN_ROLES = ("case_pattern", "test_pattern")
+
+
+def _may_set_nocasematch(invocation: Invocation) -> bool:
+    """Whether ``invocation`` may turn on ``nocasematch``: ``shopt`` with ``-s`` and the
+    name or with a word the walker cannot read, or code the walker does not see."""
+    if _runs_unseen_code(invocation):
+        return True
+    head = command_head(invocation)
+    if head is None or head.text != "shopt":
+        return False
+    words = list(invocation.words)
+    args = words[words.index(head) + 1 :]
+    if any(not w.literal for w in args):
+        return True
+    setting = any(w.text.startswith("-") and "s" in w.text[1:] for w in args)
+    return setting and any(w.text == "nocasematch" for w in args)
 
 
 def _shopt_changes_reading(args: list[Word]) -> bool:

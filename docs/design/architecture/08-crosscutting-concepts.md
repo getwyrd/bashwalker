@@ -24,7 +24,9 @@ forms differently. Each such form found adds a reason to `Walk.untrusted`, and o
 is enough to make the whole tree untrusted. The reasons come from two places:
 
 - `untrusted_features()` checks the parse itself: `ERROR` and `MISSING` nodes, extglob,
-  backslash-newline, unusual here-docs, backtick forms the grammar merges, words read across
+  backslash-newline, unusual here-docs (also a body the grammar places elsewhere than
+  bash: after `|` or `&&` and a line break, or ended on a line that is not exactly the
+  delimiter), backtick forms the grammar merges, words read across
   whitespace, and the other parser-level forms in §14.5.
 - `walk()` adds the reasons that need the whole walk: arithmetic (below), a variable bash
   runs as code (`PS4`, `PROMPT_COMMAND`, …), an option that changes how bash reads the
@@ -33,7 +35,12 @@ is enough to make the whole tree untrusted. The reasons come from two places:
   running before another command (`eval`, `source`, a trap, an unreadable command word)
   (ADR-0010), assigned text holding a substitution, words after a redirect with no command
   to take them, and the forms the walker meets while
-  visiting (a declaration or `unset` operand with a subscript).
+  visiting (a declaration or `unset` operand with a subscript, a construct word the
+  grammar splits where bash does not, such as `a\|b)` or a carriage return, a
+  `[[ … ]]` comparison with no word right after its operator, and a `[[ … ]]` word the
+  walker cannot prove bash splits the same way: a comparison side not between blanks
+  (`"b"|c`, a newline or comment after the operator) or a word holding an unquoted
+  blank or operator character; in a regex only a blank, `;` or `&` counts).
 
 So `untrusted_features()` alone is not a full trust verdict (§3.2).
 
@@ -107,6 +114,27 @@ text: when bash leaves a word, the words it makes, joined, hold every literal pa
 order, except that under `nocaseglob` a file name may differ in case. `tests/test_word_parts.py` checks this against bash. A word the walker
 builds itself rather than from its source (the `[` of a test, a declared value taken from
 quoted text) has `parts` None, which a caller treats as one unresolved part.
+
+The same flag covers the words outside simple commands, which `Walk.construct_words` gives
+as `ConstructWord`s with their role (#58): `for_word` (a `for` or `select` list),
+`case_word`, `case_pattern`, `test_operand`, `test_pattern` (right of `==`, `=`, `!=` in
+`[[ … ]]`), `test_regex` (right of `=~`), `array_element` and `heredoc_body`. A word with
+an expansion is published, as not literal. In a pattern a glob character is pattern
+syntax, so a literal word there must match only its own text: an unquoted `*`, `?` or `[`
+makes it not literal, as everywhere, and a quoted one is literal (`'*'` matches only `*`).
+When the line may turn on `nocasematch` (`shopt -s nocasematch`, a `shopt` word the walker
+cannot read, or code it does not see), no `case_pattern` or `test_pattern` is literal;
+nocasematch changes no other fact, so the tree stays trusted (ADR-0010 is about options
+that change how bash reads the line). A `test_regex` is never literal: a regex matches
+anywhere in the string. The right side of a comparison is the word right after its
+operator, as bash reads it, not what the grammar nests under the operator (it may hang a
+following `&&` or `||` there). A glob character also makes a `case_word` or `test_operand` not
+literal, though bash does no pathname expansion there; that is the worst case. A
+`heredoc_body` is literal by the same forms as a literal here-doc feed: a quoted
+delimiter, or an unquoted one with no `$`, backtick or `\` in the body, with `<<`. Its
+text is the body from the line after the operator's line, which the walker takes from the
+source: the grammar's body node starts at its first non-blank character. These words are
+not in `Walk.words`, so the checks that read it are unchanged.
 
 Stdin is one of four kinds:
 - `terminal`;

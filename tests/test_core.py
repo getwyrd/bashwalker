@@ -1526,6 +1526,12 @@ def test_rule5_prefix_reclassification_is_linear(monkeypatch):
                 iterated.append(1)
                 yield item
 
+        def __getitem__(self, key):
+            # A slice is read without `__iter__`: count what it copies.
+            got = super().__getitem__(key)
+            iterated.extend([1] * (len(got) if isinstance(key, slice) else 1))
+            return got
+
     class CountedWalk(core.Walk):
         def __setattr__(self, name, value):
             if name == "assignments" and not isinstance(value, Counted):

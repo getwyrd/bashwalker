@@ -71,7 +71,7 @@ draft proposal 0001, not a candidate. These are settled in other places today:
 | Candidate | Where it is decided now | Why it will need an ADR |
 |-----------|-------------------------|-------------------------|
 | Python 3.11 is the oldest supported Python | Architecture §2.1, `requires-python` in `pyproject.toml`, the `python-3-11` CI job | Raising it breaks callers that embed bashwalker on an older Python |
-| How a release reaches PyPI: run by hand from `main`, approved on the `pypi` environment, trusted publishing, build-provenance attestations | Architecture §7.1, `.github/workflows/release.yml`, threat model §14.2 | It is a trust boundary; changing it changes what a caller's `gh attestation verify` proves |
+| How a release reaches PyPI: run by hand from `main`, approved on the `pypi` environment, trusted publishing, build-provenance attestations | Architecture §7.1, `.github/workflows/release.yml`, threat model §14.2 | It is a trust boundary with two separate guarantees: the attestation, signed before the approval, proves only that the workflow built the file; the `pypi` environment's approval is what gates the upload. Changing either changes what a caller can rely on |
 | What a stable API promises across releases | SECURITY.md ("until a format or interface is marked stable"), architecture §9 (1.0, **[OPEN]**) | Callers pin exactly today; a stability promise is what would let them move a pin without rereading every change |
 
 ## Why not ...?

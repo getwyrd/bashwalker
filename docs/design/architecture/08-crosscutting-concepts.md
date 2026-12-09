@@ -86,19 +86,25 @@ The hard cases:
   reads the words brace expansion makes again, so when a brace holds `$`, a backtick, `~`,
   `=`, `:` or `\`, or follows a `$name` or a tilde-prefix, the rest of the word is
   unresolved (`$y{a,b}c` reads `$yac`, `{a,$}'x'` is `$'x'`);
-- a tilde-prefix where `lex_word()` finds one (`~user`, `a=~`) is unresolved, the `/…`
-  after it literal;
+- a tilde-prefix where `lex_word()` finds one (`~user`, `a=~`), or right after a brace,
+  whose empty alternative may leave it at the start of a word (`{,}~/z`), is unresolved,
+  the `/…` after it literal;
+- under `globstar`, `**/` also matches no directory (`parent/**/leaf` gives
+  `parent/leaf`), so a `/` after a `*`, an unquoted expansion or a brace that may give
+  `**` is unresolved;
 - arithmetic, parameter, command and process substitutions are unresolved, their inner
   text included. Where the scanner does not prove where one ends (quotes in `${…}`, `$[…]`
-  or backticks, a comment, here-doc or `case` in `$(…)`, more than 50 levels of nesting),
-  or meets an unclosed quote, a stray `(` or a metacharacter, the rest of the word is one
-  unresolved part.
+  or backticks, a subscript in `${…}`, which may hold a `}` (`${a[foo}bar]}`), a comment,
+  here-doc or `case` in `$(…)`, more than 50 levels of nesting), or meets an unclosed
+  quote, a line continuation (bash removes it first, so `$HO\<newline>ME` is `$HOME`), a
+  stray `(` or a metacharacter, the rest of the word is one unresolved part.
 
-Literal parts are not a final word: bash may split the word at what an unquoted unresolved
-part gives, make several words of a brace, or replace the word with matching file names, or
-remove it (`nullglob`). None of these changes a literal part's text: joined, the words bash
-makes hold every literal part in order, except that under `nocaseglob` a file name may
-differ in case. `tests/test_word_parts.py` checks this against bash. A word the walker
+Literal parts are not a final word, and do not prove that any word is left: bash may split
+the word at what an unquoted unresolved part gives, make several words of a brace, or
+replace the word with matching file names, or remove it, literal text and all (under
+`nullglob`, `missing*` with no match gives no word). None of these changes a literal part's
+text: when bash leaves a word, the words it makes, joined, hold every literal part in
+order, except that under `nocaseglob` a file name may differ in case. `tests/test_word_parts.py` checks this against bash. A word the walker
 builds itself rather than from its source (the `[` of a test, a declared value taken from
 quoted text) has `parts` None, which a caller treats as one unresolved part.
 

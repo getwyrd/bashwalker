@@ -151,12 +151,14 @@ class WordPart:
     ``double``, ``ansi-c`` (``$'…'``) or ``locale`` (``$"…"``). An unresolved part that is
     ``unquoted`` may give text that bash then splits and pathname-expands.
 
-    Literal parts are not a final word. Bash may split the word at what an unquoted
-    unresolved part gives, brace expansion may make several words of it, and pathname
-    expansion may replace it with the file names that match it, or remove it
-    (``nullglob``). None of these splits or changes a literal part's text: joined, the
-    words bash makes of it hold every literal part, in order, except that under
-    ``nocaseglob`` a matching file name may differ from it in case.
+    Literal parts are not a final word, and do not prove that any word is left. Bash may
+    split the word at what an unquoted unresolved part gives, brace expansion may make
+    several words of it, and pathname expansion may replace it with the file names that
+    match it, or remove it, literal text and all (``nullglob``: ``missing*`` with no
+    match gives no word). None of these splits or changes a literal part's text: when
+    bash leaves at least one word, the words it makes, joined, hold every literal part
+    in order, except that under ``nocaseglob`` a matching file name may differ from it in
+    case.
     """
 
     text: str | None
@@ -370,6 +372,8 @@ def _quoted_end(s: str, j: int, depth: int) -> int | None:
     while j < n:
         c = s[j]
         if c == "\\":
+            if s[j + 1 : j + 2] == "\n":
+                return None  # a line continuation, which may join what is on either side
             j += 2
         elif c == '"':
             return j + 1
@@ -400,6 +404,8 @@ def _nested_end(s: str, j: int, closer: str, depth: int) -> int | None:
     while j < n:
         c = s[j]
         if c == "\\":
+            if s[j + 1 : j + 2] == "\n":
+                return None  # a line continuation, which may join what is on either side
             j += 2
             continue
         if c == closer and level == 0:
@@ -427,8 +433,8 @@ def _nested_end(s: str, j: int, closer: str, depth: int) -> int | None:
             continue
         if command and (c == "#" or s.startswith("<<", j)):
             return None
-        if c == "{" and opener is None:
-            return None
+        if c in "{[" and opener is None:
+            return None  # a subscript in `${…}` may hold `}` (`${a[foo}bar]}`)
         if c == opener:
             level += 1
         elif c == closer:
@@ -448,6 +454,8 @@ def _expansion_end(s: str, i: int, depth: int = 0) -> int | None:
         j = i + 1
         while j < len(s):
             if s[j] == "\\":
+                if s[j + 1 : j + 2] == "\n":
+                    return None
                 j += 2
             elif s[j] == "`":
                 return j + 1
@@ -481,9 +489,13 @@ def word_parts(source: str) -> tuple[WordPart, ...]:
       prints ``m``), so everything from the first unquoted ``[`` or unquoted unresolved
       part to the last unquoted ``]`` or unquoted unresolved part after it is one
       unresolved part;
+    - under ``globstar``, ``**/`` also matches no directory (``parent/**/leaf`` gives
+      ``parent/leaf``), so a ``/`` after a ``*``, an unquoted expansion or a brace that
+      may give ``**`` is unresolved;
     - where the scanner does not prove where a part ends (an unclosed quote, a ``case``
-      or comment in ``$(…)``, quotes in ``${…}`` or backticks, a stray ``(`` or
-      metacharacter), the rest of the word is one unresolved part.
+      or comment in ``$(…)``, quotes or a subscript in ``${…}``, quotes in backticks, a
+      line continuation, a stray ``(`` or metacharacter), the rest of the word is one
+      unresolved part.
     """
     # Segments: [start, end, text or None, quoting, opens a bracket, closes a bracket].
     segs: list[list] = []
@@ -498,8 +510,8 @@ def word_parts(source: str) -> tuple[WordPart, ...]:
         nxt = source[i + 1 : i + 2]
         if c == "\\":
             if nxt == "\n":
-                add(i, i + 2, None, "unquoted")
-            elif nxt:
+                break  # bash removes it before reading the word: it may join a name
+            if nxt:
                 add(i, i + 2, nxt, "unquoted")
             else:
                 add(i, i + 1, c, "unquoted")
@@ -517,9 +529,10 @@ def word_parts(source: str) -> tuple[WordPart, ...]:
             j = i + 1
             while j < n and source[j] != '"':
                 d = source[j]
-                if d == "\\" and source[j + 1 : j + 2] in ("$", "`", '"', "\\", "\n"):
-                    after = source[j + 1]
-                    add(j, j + 2, None if after == "\n" else after, "double")
+                if d == "\\" and source[j + 1 : j + 2] == "\n":
+                    break  # a line continuation: the string is not followed
+                if d == "\\" and source[j + 1 : j + 2] in ("$", "`", '"', "\\"):
+                    add(j, j + 2, source[j + 1], "double")
                     j += 2
                 elif d in "$`":
                     end = _expansion_end(source, j)
@@ -569,7 +582,13 @@ def word_parts(source: str) -> tuple[WordPart, ...]:
             add(i, end, None, "unquoted", True, True)
             i = end
             continue
-        if c == "~" and (i == 0 or source[i - 1] in "=:"):
+        # A brace with an empty alternative may leave a `~` at the start of a word
+        # (`{,}~/z`), or after a `=` or `:` before it.
+        last = segs[-1] if segs else None
+        after_brace = (
+            last is not None and last[1] == i and last[2] is None and source[last[0]] == "{"
+        )
+        if c == "~" and (i == 0 or source[i - 1] in "=:" or after_brace):
             j = i + 1
             while j < n and source[j] not in _TILDE_STOP:
                 j += 1
@@ -616,6 +635,22 @@ def word_parts(source: str) -> tuple[WordPart, ...]:
     if i < n:
         add(i, n, None, "unquoted", True, True)
 
+    # Under globstar `**/` also matches no directory (`parent/**/leaf` gives `parent/leaf`):
+    # the `/` after what may be a `**` is unresolved.
+    globbed: list[list] = []
+    for seg in segs:
+        last = globbed[-1] if globbed else None
+        if seg[2] == "/" and seg[3] == "unquoted" and last is not None and last[1] == seg[0]:
+            written = source[last[0] : last[1]]
+            if last[2] is None and last[3] == "unquoted" and _may_be_globstar(written):
+                globbed.append([seg[0], seg[1], None, "unquoted", False, False, "slash"])
+                continue
+            if len(last) > 6:
+                last[1] = seg[1]  # the `/`s that follow it
+                continue
+        globbed.append(seg)
+    segs = [seg[:6] for seg in globbed]
+
     # A possible bracket expression, with everything in it, is one unresolved part.
     opener = next((k for k, seg in enumerate(segs) if seg[4]), None)
     if opener is not None:
@@ -640,6 +675,17 @@ def word_parts(source: str) -> tuple[WordPart, ...]:
     )
 
 
+def _may_be_globstar(written: str) -> bool:
+    """Whether an unquoted unresolved part may be, or end, a ``**`` path component: a
+    ``*``, a substitution or expansion (whose text bash pathname-expands), or a brace
+    holding either."""
+    if written == "*":
+        return True
+    if written[0] == "{":
+        return any(c in written for c in "*$`")
+    return len(written) > 1 and written[0] in "$`<>"
+
+
 def _brace_end(s: str, j: int) -> int | None:
     """The index after the ``}`` that closes a ``{`` whose text starts at ``j``, nested
     braces counted and quoted text and expansions skipped; None when the scanner does not
@@ -649,6 +695,8 @@ def _brace_end(s: str, j: int) -> int | None:
     while j < n:
         c = s[j]
         if c == "\\":
+            if s[j + 1 : j + 2] == "\n":
+                return None  # a line continuation, which may join what is on either side
             j += 2
             continue
         if c == "'":

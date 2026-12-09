@@ -123,9 +123,26 @@ EXAMPLES = {
     "pre@(x)": [lit("pre"), opaque("@(x)")],
     "pre?(x)": [lit("pre"), opaque("?"), opaque("(x)")],
     "pre\\@(x)": [lit("pre"), opaque("\\@(x)")],
-    # Lone `$` and a backslash-newline.
+    # Lone `$`. bash removes a backslash-newline before it reads the word, so it may join
+    # a name (`$HO\<newline>ME` is `$HOME`): the rest of the word is unresolved.
     "a$": [lit("a"), opaque("$")],
-    "a\\\nb": [lit("a"), opaque("\\\n"), lit("b")],
+    "a\\\nb": [lit("a"), opaque("\\\nb")],
+    '"$HO\\\nME"': [opaque('"$HO\\\nME"')],
+    'x"a\\\nb"': [lit("x"), opaque('"a\\\nb"')],
+    "$(ca\\\nse x in a)b;;esac)": [opaque("$(ca\\\nse x in a)b;;esac)")],
+    # A brace may leave a `~` at the start of a word (`{,}~/z` is `~/z ~/z`).
+    "{,}~/z": [opaque("{,}"), opaque("~"), lit("/z")],
+    "a={,}~user/z": [lit("a="), opaque("{,}"), opaque("~user"), lit("/z")],
+    # Under globstar `**/` also matches no directory (`parent/**/leaf` gives
+    # `parent/leaf`), so a `/` after what may be `**` is unresolved.
+    "parent/**/leaf": [lit("parent/"), opaque("*"), opaque("*"), opaque("/"), lit("leaf")],
+    "parent/$x/leaf": [lit("parent/"), opaque("$x"), opaque("/"), lit("leaf")],
+    "parent/{**,a}/leaf": [lit("parent/"), opaque("{**,a}"), opaque("/"), lit("leaf")],
+    "a*//b": [lit("a"), opaque("*"), opaque("//"), lit("b")],
+    '"*"/b': [lit("*", '"*"', "double"), lit("/b")],
+    # A subscript in `${…}` may hold a `}` (`${a[foo}bar]}` reads the key `foo}bar`).
+    '"${a[foo}bar]}post"': [opaque('"${a[foo}bar]}post"')],
+    "${a[0]}post": [opaque("${a[0]}post")],
     "a\\": [lit("a\\")],
     "": [],
 }
@@ -194,11 +211,16 @@ def test_word_parts_nesting_is_bounded():
 
 # Values each variable takes in the bash check: splitting, glob and brace characters.
 VALUES = ("", "a b", "[", "]", "*", "?", "{a,b}", "~", "'", '"', "\\", "PRE")
-FILES = ("m", "a", "abc", "preApost", "x", "q")
+FILES = ("m", "a", "abc", "preApost", "x", "q", "parent/leaf")
+# Options a trusted line may set (ADR-0010) that change what pathname expansion makes.
+OPTIONS = ("", "shopt -s globstar; ")
 
 
-def _bash_fields(tmp_path, source: str, values: dict[str, str]) -> list[str] | None:
-    script = "".join(f"{name}={shlex.quote(value)}; " for name, value in values.items())
+def _bash_fields(
+    tmp_path, source: str, values: dict[str, str], options: str = ""
+) -> list[str] | None:
+    script = options
+    script += "".join(f"{name}={shlex.quote(value)}; " for name, value in values.items())
     script += f"printf '%s\\0' {source}"
     run = subprocess.run(
         [shutil.which("bash"), "--norc", "--noprofile", "-c", script],
@@ -214,9 +236,10 @@ def _bash_fields(tmp_path, source: str, values: dict[str, str]) -> list[str] | N
     return run.stdout.split("\0")[:-1]
 
 
-# A word never starts with an unquoted `#`, which starts a comment.
+# A word never starts with an unquoted `#`, which starts a comment; one that starts with
+# `/` would glob the whole file system.
 BASH_WORDS = [
-    s for s in list(EXAMPLES) + _generated(150, 191) if s and "\n" not in s and s[0] != "#"
+    s for s in list(EXAMPLES) + _generated(150, 191) if s and "\n" not in s and s[0] not in "#/"
 ]
 
 
@@ -226,12 +249,13 @@ def test_literal_parts_appear_in_what_bash_makes(tmp_path):
     appears, in order, in the fields bash makes of the word (joined), and a word with only
     literal parts is exactly their text."""
     for name in FILES:
+        (tmp_path / name).parent.mkdir(exist_ok=True)
         (tmp_path / name).touch()
-    for source in BASH_WORDS:
+    for source, options in itertools.product(BASH_WORDS, OPTIONS):
         literals = [p.text for p in bashwalker.word_parts(source) if p.literal]
-        for x, y in zip(VALUES, VALUES[3:] + VALUES[:3]):
+        for x, y in zip(VALUES + ("**",), VALUES[3:] + VALUES[:3] + ("**",)):
             values = {"x": x, "y": y, "value": x, "a": x, "b": y}
-            fields = _bash_fields(tmp_path, source, values)
+            fields = _bash_fields(tmp_path, source, values, options)
             if fields is None:
                 continue  # bash refused the word (`${x:?}`-like errors, bad substitution)
             joined = "".join(fields)
@@ -242,3 +266,12 @@ def test_literal_parts_appear_in_what_bash_makes(tmp_path):
                 at = found + len(text)
             if bashwalker.make_word(source).literal:
                 assert fields == ["".join(literals)], (source, fields)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash on PATH")
+def test_literal_parts_do_not_prove_the_word_survives(tmp_path):
+    """A literal part says what bash puts in the word, not that a word is left: under
+    nullglob a pattern that matches nothing is removed, literal text and all."""
+    assert [p.text for p in bashwalker.word_parts("missing*")] == ["missing", None]
+    assert _bash_fields(tmp_path, "missing* end", {}, "shopt -s nullglob; ") == ["end"]
+    assert _bash_fields(tmp_path, "missing* end", {}) == ["missing*", "end"]

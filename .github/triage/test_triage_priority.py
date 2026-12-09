@@ -34,7 +34,7 @@ def verdict(**over) -> dict:
                     "severity": "The whole session ends and the user loses their shell state.",
                     "reach": "Anyone who interrupts a slow request runs into it.",
                     "area": "The persistent bash session and its control channel.",
-                    "overrides": "None apply."},
+                    "overrides": "No override applies: nothing here is about security or access."},
     }
     v.update(over)
     return v
@@ -527,3 +527,61 @@ class PlanHandoff(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 tp.run_classify(args)
             self.assertEqual([p.number for p in tp.read_plans(out, CONFIG)], [1])
+
+
+class RetryThinReasons(unittest.TestCase):
+    """A verdict with reasons too thin to post gets one more request (bashwalker#59)."""
+
+    class Client:
+        """Stands in for anthropic.Anthropic: hands out queued answers, one per request."""
+
+        def __init__(self, *answers) -> None:
+            self.answers, self.calls = list(answers), 0
+            self.beta = types.SimpleNamespace(messages=types.SimpleNamespace(create=self.create))
+
+        def create(self, **kw):
+            self.calls += 1
+            answer = self.answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            usage = types.SimpleNamespace(input_tokens=100, cache_read_input_tokens=3000,
+                                          cache_creation_input_tokens=0, output_tokens=200)
+            return types.SimpleNamespace(
+                usage=usage, model=tp.MODEL, stop_reason="end_turn",
+                content=[types.SimpleNamespace(type="text", text=json.dumps(answer))])
+
+    THIN = dict(verdict()["reasons"], area="walker", severity="")
+
+    def classify(self, client):
+        return tp.classify_issue(client, "rules", issue(), AREAS)[0]
+
+    def test_full_reasons_make_one_request(self) -> None:
+        client = self.Client(verdict())
+        result = self.classify(client)
+        self.assertEqual(client.calls, 1)
+        self.assertEqual(result.usage, "3,100 tokens in (3,000 cached), 200 out")
+
+    def test_thin_reasons_are_asked_again_and_the_better_answer_kept(self) -> None:
+        client = self.Client(verdict(reasons=self.THIN), verdict())
+        result = self.classify(client)
+        self.assertEqual(client.calls, 2)
+        self.assertEqual(tp.thin_reasons(result.verdict), [])
+        self.assertEqual(result.usage, "6,200 tokens in (6,000 cached), 400 out over 2 requests")
+
+    def test_a_second_answer_no_better_is_not_used(self) -> None:
+        worse = dict(self.THIN, type="bug")
+        client = self.Client(verdict(reasons=self.THIN), verdict(reasons=worse, severity="minor"))
+        result = self.classify(client)
+        self.assertEqual(client.calls, 2)  # asked once more, never a third time
+        self.assertEqual(result.verdict["severity"], "major")
+
+    def test_a_failed_second_request_keeps_the_first_answer(self) -> None:
+        client = self.Client(verdict(reasons=self.THIN), RuntimeError("overloaded"))
+        result = self.classify(client)
+        self.assertIsNotNone(result.verdict)
+        self.assertEqual(sorted(tp.thin_reasons(result.verdict)), ["area", "severity"])
+
+    def test_vulnerability_reports_are_not_asked_again(self) -> None:
+        client = self.Client(verdict(reasons=self.THIN, vulnerability_report=True))
+        self.classify(client)
+        self.assertEqual(client.calls, 1)

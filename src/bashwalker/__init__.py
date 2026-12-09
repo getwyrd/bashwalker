@@ -3,7 +3,8 @@
 ``walk(line)`` parses ``line`` with the pinned tree-sitter-bash grammar and returns a
 ``Walk``: one ``Invocation`` per simple command (its words, assignments, redirects and
 stdin), every word marked literal or not and split into its literal and unresolved
-parts, and the features that make the tree untrusted. It raises ``ParseRefused`` when it cannot prove its facts. It makes no policy
+parts, the words outside simple commands with their role (``ConstructWord``), and the
+features that make the tree untrusted. It raises ``ParseRefused`` when it cannot prove its facts. It makes no policy
 decision: what a command may do is the caller's to judge, and every unproven fact is
 reported as the worst case so the caller can fail closed.
 
@@ -19,6 +20,7 @@ from bashwalker.core import (
     DEFAULT_LIMITS,
     LANGUAGE,
     Assignment,
+    ConstructWord,
     Invocation,
     Limits,
     ParseRefused,
@@ -41,6 +43,7 @@ __all__ = [
     "DEFAULT_LIMITS",
     "LANGUAGE",
     "Assignment",
+    "ConstructWord",
     "Invocation",
     "Limits",
     "ParseRefused",

@@ -65,9 +65,12 @@ PR number from the payload and posts a fixed comment. A change that adds an
 - **No wrong fact looks proven.** Every simple command bash would run in the line appears
   as an `Invocation` (also inside substitutions, functions and here-doc command lines, and
   a `[ … ]` test as the command `[`); a
-  word marked `literal` is one bash does not expand, and a literal word part
-  (`Word.parts`) is text bash puts in the word as written, never a variable name, a
-  substitution's command text or a decoded escape; a stdin other than `unknown` is where
+  word marked `literal` is one bash does not expand, also in `Walk.construct_words` (the
+  words of `for` lists, `case`, `[[ … ]]`, array assignments and here-doc bodies), where a
+  pattern word is literal only when it matches its own text (never under a possible
+  `nocasematch`) and a regex word never is; a literal word part (`Word.parts`) is text
+  bash puts in the word as written, never a variable name, a substitution's command text
+  or a decoded escape; a stdin other than `unknown` is where
   bash really reads from. When the walker cannot prove a fact it reports the worst case
   (`Walk.untrusted`, a non-literal word, `unknown` stdin) or raises `ParseRefused`.
 - **The shell's stdin is not closed unseen.** Any write or `unset` of `BASH_XTRACEFD`,

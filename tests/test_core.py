@@ -8,6 +8,8 @@ worst case (``unknown`` stdin, a non-literal word, an untrusted tree, ``ParseRef
 from __future__ import annotations
 
 import itertools
+import shutil
+import subprocess
 import time
 
 import pytest
@@ -1532,3 +1534,42 @@ def test_command_head_and_stdin_rewiring():
     assert not bashwalker.may_rewire_stdin(first("exec"))
     assert bashwalker.may_rewire_stdin(first("$x"))
     assert bashwalker.may_rewire_stdin(first("builtin eval x"))
+
+
+# #70: a literal here-doc feed is the body exactly as bash reads it, also its leading
+# blank lines and the first line's indentation, which the grammar's body node leaves out.
+HEREDOC_FEEDS = {
+    "cat <<'E'\n\n  a\n\nE\n": "\n  a\n\n",
+    "cat <<E\n\nE\n": "\n",
+    "cat <<E\n  indented\nE": "  indented\n",
+    "cat <<E\n\t\ttabs\nE": "\t\ttabs\n",
+    "cat <<'E'\n \n\t\n x y \nE": " \n\t\n x y \n",
+    "cat <<E\n\n\n\nE": "\n\n\n",
+    "cat <<\"E\"\n  $x\nE": "  $x\n",
+    "cat <<E >/dev/null\n  a\nE": "  a\n",
+}
+
+
+@pytest.mark.parametrize("line", HEREDOC_FEEDS)
+def test_literal_heredoc_feed_keeps_leading_blank_space(line):
+    walked = bashwalker.walk(line)
+    assert not walked.untrusted, walked.untrusted
+    (invocation,) = walked.invocations
+    (redirect,) = [r for r in invocation.redirects if r.kind == "heredoc_redirect"]
+    assert redirect.feed == bashwalker.Stdin("literal", HEREDOC_FEEDS[line])
+    if ">" not in line:
+        assert invocation.stdin == bashwalker.Stdin("literal", HEREDOC_FEEDS[line])
+    (body,) = [c for c in walked.construct_words if c.role == "heredoc_body"]
+    assert body.word.text == HEREDOC_FEEDS[line]  # the feed and the published body agree
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash on PATH")
+@pytest.mark.parametrize("line", [l for l in HEREDOC_FEEDS if ">" not in l])
+def test_literal_heredoc_feed_is_what_bash_sends(line):
+    run = subprocess.run(
+        [shutil.which("bash"), "--norc", "--noprofile", "-c", line],
+        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, stdin=subprocess.DEVNULL,
+        capture_output=True, timeout=10,
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.decode() == HEREDOC_FEEDS[line]

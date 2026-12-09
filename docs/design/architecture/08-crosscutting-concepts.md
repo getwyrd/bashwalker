@@ -132,8 +132,10 @@ following `&&` or `||` there). A glob character also makes a `case_word` or `tes
 literal, though bash does no pathname expansion there; that is the worst case. A
 `heredoc_body` is literal by the same forms as a literal here-doc feed: a quoted
 delimiter, or an unquoted one with no `$`, backtick or `\` in the body, with `<<`. Its
-text is the body from the line after the operator's line, which the walker takes from the
-source: the grammar's body node starts at its first non-blank character. These words are
+text, and the value of a literal here-doc feed (`Stdin`, `Redirect.feed`), is the body from
+the line after the operator's line, which the walker takes from the source: the grammar's
+body node starts at its first non-blank character, so leading blank lines and the first
+line's indentation would be lost (#70). These words are
 not in `Walk.words`, so the checks that read it are unchanged.
 
 Stdin is one of four kinds:

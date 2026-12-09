@@ -1922,7 +1922,8 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
     if display_only and kind == "declaration":
         # `declare -p NAME=x` only displays; it assigns nothing.
         # Only this command's part of the walk's list is read, so a line of many stays
-        # linear (Rule 5, #76).
+        # linear (Rule 5, #76). Each enclosing `declare -p` reads a nested one's records
+        # again: at most the depth limit times.
         dropped = {id(a) for a in assignments if a.role == "declaration"}
         assignments[:] = [a for a in assignments if a.role != "declaration"]
         layer = walker.layer.assignments

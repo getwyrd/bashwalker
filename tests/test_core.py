@@ -96,6 +96,10 @@ UNTRUSTED = {
     "[[ x =~ a(('(' ]]": "[[ ]] comparison side the walker cannot split",  # bash: no `)`
     "[[ x =~ $${v:-<} ]]": "[[ ]] comparison side the walker cannot split",  # `$$`, then `<`
     "[[ x =~ $[ ]]": "[[ ]] comparison side the walker cannot split",
+    # bash 5.3 runs `id` and evaluates `foo` and `X` as arithmetic (#74, Codex round 6).
+    "[[ x =~ (`id`) ]]": "[[ ]] comparison side the walker cannot split",
+    "[[ x =~ ${v:-`id`} ]]": "[[ ]] comparison side the walker cannot split",
+    "[[ -foo -eq +X ]]": "arithmetic on a value",
     "printf '[%s]' <<E a\rb\nhello\nE": "here-doc argument the parser split",
     "cat | ! :": "`!` after a pipe",  # bash 5.3: syntax error near `!`
     "cat <<E | ! : \"a\nb\"\nhello\nE": "`!` after a pipe",

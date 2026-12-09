@@ -1812,6 +1812,14 @@ def _test_operands(
                                                          if op in _PATTERN_OPERATORS
                                                          else "test_operand")
                         operand(i + 2, role, op)
+                        if op in _ARITHMETIC_TESTS and not (
+                            _word_pure(text(i) or "") and _word_pure(text(i + 2) or "")
+                        ):
+                            # bash evaluates both sides as arithmetic (`[[ -foo -eq +X ]]`
+                            # reads the variables `foo` and `X`), wherever the grammar
+                            # hangs the operator.
+                            walker.note_untrusted(
+                                "arithmetic on a value the walker cannot prove is a number")
                         if op in _PATTERN_OPERATORS + ("=~",):
                             sides.append((tokens[i + 1][1][-1].end_byte, tokens[i + 2][1][0]))
                         i, expect_term = i + 3, False
@@ -1885,6 +1893,12 @@ def _test_words_split(
                 piece.text.decode("utf-8", "surrogatepass"),
                 _TEST_WORD_ENDS.get(role, _TEST_WORD_ENDS[None]),
             ):
+                return False
+            elif piece.type == "regex" and not piece.named_children and any(
+                s in piece.text for s in (b"`", b"$(", b"<(", b">(")
+            ):
+                # `[[ x =~ (`id`) ]]`: bash runs the substitution, which the grammar left
+                # in an opaque regex leaf, so no invocation reports it.
                 return False
             elif role == "test_regex" and piece.type in ("word", "regex") and _regex_unproven(
                 piece.text.decode("utf-8", "surrogatepass")

@@ -532,6 +532,10 @@ def _quoted_heredoc(body: tree_sitter.Node) -> bool:
     return False
 
 
+# A bash identifier: what bash takes as the NAME of a `NAME=value` assignment (#57).
+_IDENTIFIER = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*")
+
+
 def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]:
     """Rule 1. The features that make the tree untrusted (empty means trusted)."""
     root = tree.root_node
@@ -631,6 +635,16 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
             index = node.child_by_field_name("index")
             if index is not None and _HIDDEN_SUBSCRIPT.search("[" + _decoded(index)):
                 note("quoted text holding a subscript with a substitution bash may evaluate")
+        if node.type == "variable_assignment":
+            # The grammar takes any word characters as the name (`сurl=1 ls`, `1a=1 ls`);
+            # bash makes the word an assignment only when the name is an identifier, and
+            # otherwise runs it as the command. For a non-ASCII name that depends on the
+            # locale: in a single-byte one (CP1251) the bytes of `сurl` are letters.
+            name = node.child_by_field_name("name")
+            if name is not None and name.type == "subscript":
+                name = name.child_by_field_name("name") or name
+            if name is None or not _IDENTIFIER.fullmatch(name.text):
+                note("assignment to a name that is not a bash identifier")
     single, quoted = _masks(root, len(source))
     lines: dict[int, int] = {}
     for start, _ in _heredoc_runs(source):

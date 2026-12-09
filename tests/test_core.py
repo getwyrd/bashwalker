@@ -238,6 +238,40 @@ def test_rule1_coproc_only_where_bash_reserves_it(command):
     assert any(w.text == "coproc" for i in walked.invocations for w in i.words)
 
 
+NOT_IDENTIFIER = "assignment to a name that is not a bash identifier"
+
+
+@pytest.mark.parametrize("command", [
+    "сurl=1 ls",  # Cyrillic `с`: bash runs `сurl=1` as the command (#57)
+    "сurl=1",  # alone, too: bash runs it as a command, it assigns nothing
+    "aс=1 ls",  # a non-ASCII letter after the first
+    "éa=1 ls",
+    "1a=1 ls",  # an ASCII name starting with a digit
+    "x=1 сurl=1 ls",
+    "сurl[0]=1 ls",
+    "сurl+=1 ls",
+    "echo $(сurl=1 ls)",
+    "export сurl=1",  # bash refuses the operand and assigns nothing
+    "declare 1a=1",
+])
+def test_rule1_assignment_to_a_non_identifier_is_untrusted(command):
+    """#57: bash makes `NAME=value` an assignment only when NAME is an identifier. The
+    grammar takes any word characters (`сurl`, `1a`), so it reports an assignment where
+    bash runs the word as the command. For a non-ASCII name bash's reading depends on the
+    locale (a single-byte locale such as CP1251 makes the bytes of `сurl` letters), so
+    it cannot be proven either way."""
+    assert NOT_IDENTIFIER in bashwalker.walk(command).untrusted, command
+
+
+@pytest.mark.parametrize("command", [
+    "a_1=1 ls", "_x=1 ls", "A9=1 ls", "a[1]=2 ls", "x+=1 ls", "x=1", "export A=1",
+    "a-b=1 ls",  # the grammar already reads these as a command word, as bash does
+    "a.b=1 ls",
+])
+def test_rule1_assignment_to_an_identifier_is_trusted(command):
+    assert NOT_IDENTIFIER not in bashwalker.walk(command).untrusted, command
+
+
 def test_rule1_quoted_text_is_trusted():
     for command in (
         "echo '?(a)' \"*(b)\" \\@\\(c\\)",

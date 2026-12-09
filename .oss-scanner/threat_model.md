@@ -75,6 +75,9 @@ PR number from the payload and posts a fixed comment. A change that adds an
   `BASH_CMDS` or `BASH_ALIASES` make the tree untrusted.
 - **Grammar disagreements are flagged.** A line that tree-sitter-bash reads differently
   from bash gives a non-empty `Walk.untrusted`, never a clean tree.
+- **Assignments to non-identifiers are flagged.** A `NAME=value` word whose name is not a
+  bash identifier (`сurl=1 ls`, `1a=1 ls`), which bash runs as the command word, gives a
+  non-empty `Walk.untrusted` (#57).
 - **Options that change reading are flagged.** A line that sets history expansion, POSIX
   mode, `keyword` or turns off `interactive_comments` (by `set`, `shopt` or a mode variable
   such as `POSIXLY_CORRECT`), or runs unseen code (`eval`, `source`, a trap) before another

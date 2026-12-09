@@ -490,8 +490,51 @@ class Result:
     usage: str
 
 
+def thin_reasons(verdict: dict) -> list[str]:
+    """The reasons ``scrub`` would replace with NO_REASON: under three words. At low effort
+    the model sometimes answers a reason with a label name or nothing, whatever the prompt
+    asks (bashwalker#59). A vulnerability report's reasons are never posted, so none count."""
+    if verdict["vulnerability_report"]:
+        return []
+    return [k for k, v in verdict["reasons"].items() if len(v.split()) < 3]
+
+
+@dataclass
+class _Answer:
+    verdict: dict | None
+    failure: str | None
+    model: str
+    tokens: tuple[int, int, int]  # in (all), of which cached, out
+
+
+def _usage(*answers: _Answer) -> str:
+    total_in, cached, out = (sum(t) for t in zip(*(a.tokens for a in answers)))
+    calls = f" over {len(answers)} requests" if len(answers) > 1 else ""
+    return f"{total_in:,} tokens in ({cached:,} cached), {out:,} out{calls}"
+
+
 def classify_issue(client, prompt: str, issue: Issue, areas: list[str]) -> tuple[Result, bool]:
+    """One request, and one more only when the verdict has reasons too thin to post. The
+    answer with fewer thin reasons is kept (the first on a tie); the usage line counts both
+    requests, so the extra cost shows in the comment."""
     text, truncated = issue_input(issue)
+    first = _ask(client, prompt, issue.number, text, areas)
+    answers, best = [first], first
+    if first.verdict is not None and (thin := thin_reasons(first.verdict)):
+        print(f"#{issue.number}: asking again, reasons too thin to post: {', '.join(thin)}")
+        try:
+            second = _ask(client, prompt, issue.number, text, areas)
+        except Exception as e:  # noqa: BLE001 - the first answer is valid; keep it
+            print(f"#{issue.number}: second request failed, keeping the first: {e}",
+                  file=sys.stderr)
+        else:
+            answers.append(second)
+            if second.verdict is not None and len(thin_reasons(second.verdict)) < len(thin):
+                best = second
+    return Result(best.verdict, best.failure, best.model, _usage(*answers)), truncated
+
+
+def _ask(client, prompt: str, number: int, text: str, areas: list[str]) -> _Answer:
     response = client.beta.messages.create(
         model=MODEL,
         max_tokens=MAX_TOKENS,
@@ -506,20 +549,20 @@ def classify_issue(client, prompt: str, issue: Issue, areas: list[str]) -> tuple
         messages=[{"role": "user", "content": text}],
     )
     u = response.usage
-    usage = (f"{u.input_tokens + (u.cache_read_input_tokens or 0) + (u.cache_creation_input_tokens or 0):,}"
-             f" tokens in ({u.cache_read_input_tokens or 0:,} cached), {u.output_tokens:,} out")
+    cached = u.cache_read_input_tokens or 0
+    tokens = (u.input_tokens + cached + (u.cache_creation_input_tokens or 0), cached, u.output_tokens)
     model = response.model
     if response.stop_reason == "refusal":
-        return Result(None, "the model declined to classify it", model, usage), truncated
+        return _Answer(None, "the model declined to classify it", model, tokens)
     if response.stop_reason == "max_tokens":
-        return Result(None, "the model ran out of output room", model, usage), truncated
+        return _Answer(None, "the model ran out of output room", model, tokens)
     raw = next((b.text for b in response.content if b.type == "text"), "")
     try:
         verdict = validate(json.loads(raw), areas)
     except (json.JSONDecodeError, InvalidVerdict) as e:
-        print(f"#{issue.number}: invalid verdict: {e}", file=sys.stderr)
-        return Result(None, "the model's answer did not validate", model, usage), truncated
-    return Result(verdict, None, model, usage), truncated
+        print(f"#{number}: invalid verdict: {e}", file=sys.stderr)
+        return _Answer(None, "the model's answer did not validate", model, tokens)
+    return _Answer(verdict, None, model, tokens)
 
 
 # --- GitHub (via gh) ----------------------------------------------------------------------

@@ -300,6 +300,32 @@ class BuildPlan(unittest.TestCase):
         self.assertIsNone(p.assignee)
         self.assertIn("It reads more like enhancement", p.comment)
 
+    def test_type_note_without_a_reason_has_no_placeholder(self) -> None:
+        reasons = dict(verdict()["reasons"], type="bug")
+        p = plan(i=issue(labels={"enhancement"}), reasons=reasons)
+        self.assertIn("It reads more like bug.", p.comment)
+        self.assertNotIn(tp.NO_REASON, p.comment)
+
+    def test_override_reason_follows_the_floor(self) -> None:
+        why = "It concerns a fact the threat model promises callers they can rely on."
+        reasons = dict(verdict()["reasons"], overrides=why)
+        p = plan(reach="adversarial", flags=dict(NO_FLAGS, security=True), reasons=reasons)
+        self.assertIn(f"security or safety bug (at least P1): {why}", p.comment)
+
+    def test_override_without_a_reason_has_no_placeholder(self) -> None:
+        # The floor's own note already says why the priority moved (seen on bashwalker#28).
+        reasons = dict(verdict()["reasons"], overrides="none")
+        p = plan(reach="adversarial", flags=dict(NO_FLAGS, security=True), reasons=reasons)
+        self.assertIn("security or safety bug (at least P1). |", p.comment)
+        self.assertNotIn(tp.NO_REASON, p.comment)
+
+    def test_prompt_asks_for_full_sentences(self) -> None:
+        # The prompt once asked for "one short sentence", which low effort read as a label
+        # name; it must agree with the schema's 8-to-30-word description.
+        text = (Path(__file__).resolve().parent / "prompt.md").read_text(encoding="utf-8")
+        self.assertIn("8 to 30 words", text)
+        self.assertNotIn("one short sentence", text)
+
     def test_no_type_note_when_the_label_agrees(self) -> None:
         self.assertNotIn("reads more like", plan(i=issue(labels={"bug"})).comment)
 
@@ -309,7 +335,9 @@ class BuildPlan(unittest.TestCase):
                 p = plan(type=kind)
                 self.assertIn(kind, p.add_labels)
                 self.assertFalse(any(l.startswith(("priority:", "sev:", "reach:")) for l in p.add_labels))
-                self.assertIn("#182", p.comment)
+                # Named with its repository: a bare #182 links to this repository's own #182.
+                self.assertIn("getwyrd/nl-shell#182", p.comment)
+                self.assertNotIn("(#182", p.comment)
 
     def test_existing_non_bug_label_wins_over_a_bug_verdict(self) -> None:
         p = plan(i=issue(labels={"documentation"}))

@@ -61,8 +61,11 @@ REACHES = ("common", "edge", "adversarial")
 FLAGS = ("security", "accessibility")
 REVIEW_PRIORITIES = ("none", "P0", "P1", "P2", "P3")
 # Severity and reach only set a priority for a bug; ADR-0005 does not yet define one for
-# the other types (#182).
+# the other types (getwyrd/nl-shell#182, where these rules came from).
 PRIORITISED_TYPES = ("bug",)
+# The issue is named with its repository: a bare #182 in a comment here links to this
+# repository's own issue of that number.
+NON_BUG_PRIORITY_ISSUE = "getwyrd/nl-shell#182"
 
 # ADR-0005 section 2: severity x reach -> priority (0 = P0).
 TABLE = {
@@ -243,6 +246,9 @@ def echoes(reason: str, issue_text: str) -> bool:
     return bool(_identifiers(reason) & _identifiers(issue_text))
 
 
+NO_REASON = "(no reason given)"
+
+
 def scrub(reason: str, issue_text: str) -> str:
     """Make a model-written reason safe to post: no echo of the issue, no mentions, no
     Markdown or HTML that could change the comment, one line, bounded length."""
@@ -254,7 +260,14 @@ def scrub(reason: str, issue_text: str) -> str:
     if len(text) > MAX_REASON:
         text = text[:MAX_REASON - 1].rstrip() + "…"
     # A word or two ("major", "bug") is a label name, not a reason.
-    return text if len(text.split()) >= 3 else "(no reason given)"
+    return text if len(text.split()) >= 3 else NO_REASON
+
+
+def _then(text: str, reason: str) -> str:
+    """``text`` (no closing full stop) followed by the model's reason, if it gave one. Where
+    the script's own text already states the finding, a missing reason adds nothing, so
+    it is left out instead of shown as "(no reason given)"."""
+    return f"{text}." if reason == NO_REASON else f"{text}: {reason}"
 
 
 # --- the plan: what to write to the issue -------------------------------------------------
@@ -336,7 +349,7 @@ def build_plan(issue: Issue, verdict: dict, config: dict, *, model: str, usage: 
         # The label wins, but a disagreement is worth a line: templates set the type.
         why = "Kept the type the issue already had."
         if verdict["type"] != have_type[0]:
-            why += f" It reads more like {verdict['type']}: {reasons['type']}"
+            why += " " + _then(f"It reads more like {verdict['type']}", reasons["type"])
         rows.append(_row(have_type[0], why))
     else:
         plan.add_labels.append(verdict["type"])
@@ -350,7 +363,8 @@ def build_plan(issue: Issue, verdict: dict, config: dict, *, model: str, usage: 
 
     if kind not in PRIORITISED_TYPES:
         rows.append(_row("no priority", f"ADR-0005 does not yet define a priority for {kind} "
-                                        "issues (#182); a maintainer sets it if needed."))
+                                        f"issues ({NON_BUG_PRIORITY_ISSUE}); a maintainer sets "
+                                        "it if needed."))
     elif verdict["unsure"]:
         plan.add_labels.append("needs-triage")
         missing = ("not restated" if verdict["vulnerability_report"]
@@ -368,7 +382,7 @@ def build_plan(issue: Issue, verdict: dict, config: dict, *, model: str, usage: 
         rows.append(_row(f"reach:{verdict['reach']}", reasons["reach"]))
         why = f"{verdict['severity']} × {verdict['reach']} is P{base} in the ADR-0005 table."
         if notes:
-            why += " Then: " + "; ".join(notes) + f". {reasons['overrides']}"
+            why += " " + _then("Then: " + "; ".join(notes), reasons["overrides"])
         rows.append(_row(f"priority:P{prio}", why))
 
     if not issue.assignees:

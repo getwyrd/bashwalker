@@ -2481,6 +2481,15 @@ def _operator(node) -> str:
     return ""
 
 
+def _skipped_word_before(source: bytes, at: int) -> bool:
+    """Whether the blanks before `at` hide a character the grammar skips as space but
+    bash reads as a word (`3>&1 <CR> 0<x`, a vertical tab or form feed too; #84)."""
+    i = at - 1
+    while i >= 0 and source[i : i + 1] in (b" ", b"\t"):
+        i -= 1
+    return source[i : i + 1] in (b"\r", b"\v", b"\f")
+
+
 def _redirect_operands(walker: Walker, spans) -> list[tuple[int, int]]:
     """The command words among ``spans``, the words the grammar hangs under a redirect
     after its target or here-doc delimiter. A word written right before a redirect
@@ -2492,12 +2501,7 @@ def _redirect_operands(walker: Walker, spans) -> list[tuple[int, int]]:
             # `</x<CR>0>y`: bash reads `/x<CR>0` as one word, the grammar two.
             walker.note_untrusted("redirect operand the parser split where bash does not")
         if source[b : b + 1] in (b"<", b">") and _is_descriptor_token(walker.span(a, b)):
-            i = a - 1
-            while i >= 0 and source[i : i + 1] in (b" ", b"\t"):
-                i -= 1
-            if source[i : i + 1] == b"\r":
-                # `3>&1<CR> 0<x`: the grammar skipped a carriage return, which bash reads
-                # as a word, before this descriptor (#84).
+            if _skipped_word_before(source, a):
                 walker.note_untrusted("redirect operand the parser split where bash does not")
             continue
         if not _metachar_or_edge(source, b):
@@ -2526,7 +2530,8 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
         # The walker does not place it: the tree is untrusted (#84).
         source = walker.source
         if any(not (source[a - 1 : a] in (b" ", b"\t") and source[b : b + 1] in (b"<", b">")
-                    and _is_descriptor_token(walker.span(a, b))) for a, b in spans):
+                    and _is_descriptor_token(walker.span(a, b))
+                    and not _skipped_word_before(source, a)) for a, b in spans):
             # (A descriptor of the next redirect, after a blank, is not such a word:
             # `3>&- 0</x`. Joined to the close, `3>&-0>&-`, bash reads it as the next
             # close's descriptor, which the walker does not see.)

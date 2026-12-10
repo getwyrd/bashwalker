@@ -127,27 +127,17 @@ UNTRUSTED = {
     "]] x": "]] as a command name",
     # A word after a redirect target that bash does not split where the grammar does.
     "cat </dev/null y\rz": "redirect operand the parser split",
-    "[ x ] </dev/null y\rz": "redirect operand the parser split",
-    "[ x ] </dev/null\r0>/dev/null": "redirect operand the parser split",
-    # `[`'s arguments after a redirect are checked as `test`'s, as those inside (#82).
     # `$$'` inside a regex's `${…}` is the PID and a plain quote; bash 5.3 rejects the
     # unmatched quote (#82).
     "[[ x =~ ${v:-$$'a\\'b'} ]]": "[[ ]] comparison side the walker cannot split",
-    "[ x ] </dev/null $y": "arithmetic on a value",
     # `>&2>f`: the `2` is the target of `>&`, so the last redirect is stdout's (#82).
     "cat >&2>/dev/null": "target of the one before",
     "cat 2>&2>/dev/null": "target of the one before",
-    "[ x ] </dev/null y 2>&2>/dev/null": "target of the one before",
     "cat >& 2>/dev/null": "target of the one before",
-    "[ x ] >& 2>/dev/null y": "target of the one before",
     # A carriage return after a target is part of bash's filename (#82).
     "cat </dev/null\r y": "redirect target the parser ends",
-    "[ x ] </dev/null\r y": "redirect target the parser ends",
-    "[ x ] <<E $y\nh\nE": "arithmetic on a value",
-    "[ x ] </dev/null -v \"a[$(id)]\"": "arithmetic on a value",
     # bash 5.3 reads a number past INT_MAX as a word: `echo y 2147483648>&2` prints it.
     "echo y 2147483648>&2": "redirect descriptor bash reads as a word",
-    "[ x ] </dev/null y 2147483648>&2": "redirect descriptor bash reads as a word",
     "[[ a == #x ]]": "syntax error",  # the grammar fails here itself
     "declare -a 'x[b[0]+$(touch m)0]=1'": "subscript with a substitution",
     "a['$(touch m)0']=1": "subscript with a substitution",
@@ -1052,10 +1042,6 @@ def test_heredoc_body_starts_after_the_line_its_operator_is_on(command):
         ("cat <<E x y\nhello\nE", ["cat", "x", "y"], "hello\n"),
         ("cat <<E x\"y\"z\nhello\nE", ["cat", "xyz"], "hello\n"),
         ("cat >f <<E x\nhi\nE", ["cat", "x"], "hi\n"),
-        # The `[` builtin takes them too (bash 5.3: `[ x ] <<E ]` says `x: unary operator
-        # expected`, so the last `]` is its argument; #82).
-        ("[ x ] <<E y\nhi\nE", ["[", "x", "]", "y"], "hi\n"),
-        ("[ x ] <<E ] z\nhi\nE", ["[", "x", "]", "]", "z"], "hi\n"),
         # The feed keeps the body's leading blanks (bash sends `  hello\n`).
         ('cat <<E | tr "a\nb" z\n  hello\nE', ["cat"], "  hello\n"),
     ],
@@ -1846,7 +1832,6 @@ def test_literal_heredoc_feed_is_what_bash_sends(line):
         # A word written right before a redirect operator is its descriptor, not an
         # argument (#82; bash 5.3 runs `cat y` for the first).
         ("cat </dev/null y 0</dev/null", ["cat", "y"]),
-        ("[ x ] </dev/null y 0</dev/null", ["[", "x", "]", "y"]),
         ("cat <a b {fd}>/dev/null c", ["cat", "b", "c"]),
         ("cat <a 1x>/dev/null", ["cat", "1x"]),  # not a descriptor: an argument
         ("cat <a b 2147483647>/dev/null", ["cat", "b"]),  # INT_MAX is still one
@@ -1871,10 +1856,17 @@ def test_a_long_numeric_descriptor_is_read_without_converting_it():
     assert bashwalker.walk("echo x " + "9" * 4400 + ">/dev/null").untrusted
 
 
-def test_a_recovered_bracket_argument_that_is_not_utf_8_is_walked():
-    # A lone surrogate (an undecodable byte) in a word after a redirect on `[ … ]` gives
-    # a walk, not a UnicodeEncodeError, when the arguments are checked as `test`'s (#82).
-    assert bashwalker.walk("[ x ] </dev/null \udcff").invocations
+@pytest.mark.parametrize("command", [
+    "[ x ] <<E y\nhi\nE", "[ x ] </dev/null y", "[ x ] </dev/null $y",
+    "[ x ] </dev/null 0>&- y", "[ x ] </dev/null y\rz", "[ x ] </dev/null y 2>&2>/dev/null",
+    "[ x ] </dev/null \udcff",
+])
+def test_words_after_a_redirect_on_a_bracket_test_stay_untrusted(command):
+    # bash 5.3 passes them to `[`, but the walker does not take them: the tree stays
+    # untrusted, as on main (#82 tried recovering them; each form bash reads differently
+    # needed its own check, so it is left to a later change).
+    found = bashwalker.walk(command).untrusted
+    assert found, command
 
 
 def test_a_descriptor_after_and_and_is_not_a_target():

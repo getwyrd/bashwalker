@@ -1646,21 +1646,6 @@ def _test_command(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ())
         for record in visited:
             records.append(record)
             stdin = _stdin_after(record, stdin)
-    # Words the grammar hangs under a redirect after the test (`[ x ] <<E y`) are `[`'s
-    # arguments, as for a simple command (#82): bash 5.3 runs `[ x ] y`.
-    recovered = sorted(span for record in records
-                       for span in walker.operands.pop(id(record), ()))
-    if recovered:
-        extra = [make_word(walker.span(start, end)) for start, end in recovered]
-        words.extend(extra)
-        walker.layer.words.extend(extra)
-        # The Rule 1 check of `[ … ]`'s words reads only the text inside the brackets:
-        # judge the whole argument list as `test`'s too (`[ x ] </x $y`, #82).
-        whole = "test " + " ".join(w.source for w in words[1:])
-        if _unproven_arithmetic(
-            parse_source(whole.encode("utf-8", "surrogatepass")).root_node
-        ):
-            walker.note_untrusted("arithmetic on a value the walker cannot prove is a number")
     if any(r.operator in INPUT_OPERATORS or r.operator == "<>" for r in loose):
         stdin = UNKNOWN  # a loose `<` inside the test reads a file the tree does not give
     walker.layer.invocations.append(

@@ -1912,3 +1912,10 @@ def test_a_close_with_two_words_after_it_stays_untrusted():
     # words): the tree is untrusted, not read with a word lost (#84).
     for command in ("cat <&- y z", "cat 3>&- y z"):
         assert bashwalker.walk(command).untrusted, command
+
+
+def test_a_close_before_another_redirect_stays_trusted():
+    # The `0` is the next redirect's descriptor, so the close leaves no word (#84).
+    assert bashwalker.walk("{ :; } 3>&- 0</dev/null").untrusted == ()
+    (redirect,) = bashwalker.walk("cat 3>&- y").invocations[0].redirects
+    assert redirect.display == "3>&-"

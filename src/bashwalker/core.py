@@ -2537,7 +2537,9 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
         walker.visit(child, word_ctx if late else inner, depth + 1)
     op_node = next((c for c in node.children if c.type == operator), None)
     op_start = op_node.start_byte if op_node is not None else node.start_byte
-    display_end = spans[0][1] if spans else node.end_byte
+    display_end = spans[0][1] if spans else (
+        op_node.end_byte if op_node is not None and operands else node.end_byte
+    )  # a close shows no word after it (`3>&- y` is `3>&-`)
     record = Redirect(
         kind="file_redirect",
         descriptor=descriptor,
@@ -2551,8 +2553,9 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
         start=node.start_byte,
         relative=readable and _is_relative_target(operator, target),
     )
-    if operands:
-        walker.operands[id(record)] = _redirect_operands(walker, operands)
+    words = _redirect_operands(walker, operands) if operands else []
+    if words:  # an empty list would read as words no command takes (`3>&- 0<x`)
+        walker.operands[id(record)] = words
     walker.layer.redirects.append(record)
     return [record]
 

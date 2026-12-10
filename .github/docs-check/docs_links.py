@@ -35,7 +35,9 @@ Every tracked `.md` file (`git ls-files`) is scanned with this rule, applied in 
    against pypi.org, so any link in it without a scheme (other than a pure `#...` link)
    is reported. A link to the repository itself (`[project.urls] Source`, a GitHub URL,
    followed by `/blob/<ref>/<path>` or `/tree/<ref>/<path>`) must name a tracked file or
-   a directory that holds one, as a relative link must.
+   a directory that holds one, as a relative link must. A ref may hold slashes
+   (`release/0.1`), so the link passes if any split of it into a ref and a path names
+   one. The readme path is normalized first (`./README.md` is `README.md`).
 
 Known gaps (by design, not bugs):
 - indented (4-space) code blocks are not recognized, so a link inside one is checked;
@@ -45,6 +47,9 @@ Known gaps (by design, not bugs):
 - root-absolute links (`/docs/x.md`) are resolved relative to the file's directory like
   any other path, so they are reported broken;
 - `#fragment` anchors are not checked against headings;
+- a repository link in the PyPI readme whose path is missing still passes if a split
+  that moves its leading directories into the ref names a tracked path (`/blob/main/sub/
+  README.md` with only `README.md` tracked), since the ref's own slashes are not known;
 - anything else CommonMark does that the rule above does not.
 
 Exit status: 0 = every relative link resolves, 1 = broken links (listed on stdout as
@@ -300,15 +305,24 @@ def pypi_readme(root: str, files: set[str]) -> tuple[str | None, str | None]:
     source = project.get("urls", {}).get("Source")
     if not (isinstance(source, str) and source.startswith("https://github.com/")):
         source = None
-    return (readme if isinstance(readme, str) else None), (source.rstrip("/") if source else None)
+    readme = posixpath.normpath(readme) if isinstance(readme, str) else None
+    return readme, (source.rstrip("/") if source else None)
 
 
-def repo_path(dest: str, source: str | None) -> str | None:
-    """The repo-relative path a link to the repository on GitHub names, or None."""
+def repo_paths(dest: str, source: str | None) -> list[str] | None:
+    """The repo-relative paths a link to the repository on GitHub may name, or None.
+
+    The ref may hold slashes (`release/0.1`), so every split of what follows `/blob/` or
+    `/tree/` into a ref and a path is a candidate, shortest ref first."""
     if source is None:
         return None
-    m = re.match(re.escape(source) + r"/(?:blob|tree)/[^/#?]+/([^#?]*)", dest)
-    return m.group(1).rstrip("/") or "." if m else None
+    m = re.match(re.escape(source) + r"/(?:blob|tree)/([^#?]*)", dest)
+    if not m:
+        return None
+    parts = m.group(1).rstrip("/").split("/")
+    if len(parts) < 2 or not parts[0]:
+        return None
+    return ["/".join(parts[i:]) or "." for i in range(1, len(parts))]
 
 
 # --- driver ---------------------------------------------------------------------------
@@ -352,10 +366,10 @@ def main() -> int:
                 if not link.dest.startswith("#") and not SCHEME_RE.match(link.dest):
                     broken.append(f"{path}:{link.line}: relative link breaks on PyPI: {link.dest}")
                     continue
-                in_repo = repo_path(link.dest, source)
+                in_repo = repo_paths(link.dest, source)
                 if in_repo is not None:
                     checked += 1
-                    if in_repo not in files and in_repo not in dirs:
+                    if not any(c in files or c in dirs for c in in_repo):
                         broken.append(f"{path}:{link.line}: broken link: {link.dest}")
                     continue
             target = target_of(link.dest)

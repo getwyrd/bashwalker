@@ -226,6 +226,22 @@ class PypiReadme(DocsLinks):
         result = self.readme(body)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_a_readme_path_that_is_not_normalized_is_still_checked(self) -> None:
+        # `./README.md` is published as README.md (#75).
+        pyproject = PYPROJECT.replace('readme = "README.md"', 'readme = "./README.md"')
+        result = self.readme("See [g](docs/guide.md).\n", pyproject)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("README.md:1: relative link breaks on PyPI: docs/guide.md", result.stdout)
+
+    def test_a_ref_with_a_slash_is_resolved(self) -> None:
+        # `release/0.1` is one ref, not the ref `release` and the path `0.1/...` (#75).
+        ok = f"{REPO}/blob/release/0.1/docs/guide.md"
+        self.assertEqual(self.readme(f"See [g]({ok}).\n").returncode, 0)
+        missing = f"{REPO}/blob/release/0.1/docs/missing.md"
+        result = self.readme(f"See [m]({missing}).\n")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"README.md:1: broken link: {missing}", result.stdout)
+
     def test_without_a_pypi_readme_relative_links_stay_allowed(self) -> None:
         for pyproject in ('[project]\nname = "x"\n', 'not toml ['):
             with self.subTest(pyproject=pyproject):

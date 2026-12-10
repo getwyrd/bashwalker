@@ -2518,9 +2518,11 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
         # passes to the command (`0>&- y`) or reads as an assignment (`FOO=x 0>&- BAR=x`).
         # The walker does not place it: the tree is untrusted (#84).
         source = walker.source
-        if any(not (source[b : b + 1] in (b"<", b">")
+        if any(not (source[a - 1 : a] in (b" ", b"\t") and source[b : b + 1] in (b"<", b">")
                     and _is_descriptor_token(walker.span(a, b))) for a, b in spans):
-            # (A descriptor of the next redirect is not such a word: `3>&- 0</x`.)
+            # (A descriptor of the next redirect, after a blank, is not such a word:
+            # `3>&- 0</x`. Joined to the close, `3>&-0>&-`, bash reads it as the next
+            # close's descriptor, which the walker does not see.)
             walker.note_untrusted("word after a redirect close, which has no target")
         operands, spans = [], []
     else:
@@ -2546,8 +2548,9 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
     op_node = next((c for c in node.children if c.type == operator), None)
     op_start = op_node.start_byte if op_node is not None else node.start_byte
     display_end = spans[0][1] if spans else (
-        op_node.end_byte if op_node is not None and operands else node.end_byte
-    )  # a close shows no word after it (`3>&- y` is `3>&-`)
+        op_node.end_byte if op_node is not None and operator in (">&-", "<&-")
+        else node.end_byte
+    )  # a close shows no word after it (`3>&- 0<x` shows `3>&-`)
     record = Redirect(
         kind="file_redirect",
         descriptor=descriptor,

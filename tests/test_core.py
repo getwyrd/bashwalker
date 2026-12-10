@@ -128,6 +128,10 @@ UNTRUSTED = {
     # A word after a redirect target that bash does not split where the grammar does.
     "cat </dev/null y\rz": "redirect operand the parser split",
     "[ x ] </dev/null y\rz": "redirect operand the parser split",
+    "[ x ] </dev/null\r0>/dev/null": "redirect operand the parser split",
+    # bash 5.3 reads a number past INT_MAX as a word: `echo y 2147483648>&2` prints it.
+    "echo y 2147483648>&2": "redirect descriptor bash reads as a word",
+    "[ x ] </dev/null y 2147483648>&2": "redirect descriptor bash reads as a word",
     "[[ a == #x ]]": "syntax error",  # the grammar fails here itself
     "declare -a 'x[b[0]+$(touch m)0]=1'": "subscript with a substitution",
     "a['$(touch m)0']=1": "subscript with a substitution",
@@ -1829,6 +1833,7 @@ def test_literal_heredoc_feed_is_what_bash_sends(line):
         ("[ x ] </dev/null y 0</dev/null", ["[", "x", "]", "y"]),
         ("cat <a b {fd}>/dev/null c", ["cat", "b", "c"]),
         ("cat <a 1x>/dev/null", ["cat", "1x"]),  # not a descriptor: an argument
+        ("cat <a b 2147483647>/dev/null", ["cat", "b"]),  # INT_MAX is still one
         # After a leading redirect or an assignment, `]]` is an ordinary command name.
         ("< /dev/null ]]", ["]]"]),
         ("x=1 ]]", ["]]"]),

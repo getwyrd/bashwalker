@@ -2432,13 +2432,22 @@ def _is_descriptor_token(text: str) -> bool:
     (``{fd}>x``, ``{a[0]}>&-``). Anything else is an ordinary word, as in bash:
     ``echo secret>out`` keeps ``secret``, ``rm ١>x`` keeps ``١`` (not an ASCII digit) and
     ``rm {a,b}>x`` keeps ``{a,b}`` (brace expansion), all as arguments."""
-    return bool(_NUMBER_DESCRIPTOR.fullmatch(text) or _NAMED_DESCRIPTOR.fullmatch(text))
+    if _NUMBER_DESCRIPTOR.fullmatch(text):
+        # bash 5.3 reads a number past INT_MAX as a word (`echo y 2147483648>&2` prints
+        # `y 2147483648`), #82.
+        return int(text) <= 2**31 - 1
+    return bool(_NAMED_DESCRIPTOR.fullmatch(text))
 
 
 def _descriptor(walker: Walker, node) -> str | None:
     child = node.child_by_field_name("descriptor")
     if child is not None:
-        return walker.text(child)
+        text = walker.text(child)
+        if not _is_descriptor_token(text):
+            # `echo y 2147483648>&2`: bash reads a number past INT_MAX as a word, which the
+            # grammar takes for a descriptor (#82).
+            walker.note_untrusted("redirect descriptor bash reads as a word")
+        return text
     if _operator(node) in NO_DESCRIPTOR_OPERATORS:
         return None
     token = walker.adjacent_token(node.start_byte)
@@ -2461,9 +2470,12 @@ def _redirect_operands(walker: Walker, spans) -> list[tuple[int, int]]:
     bash does not end where the grammar does (`y<CR>z`) makes the tree untrusted."""
     source, words = walker.source, []
     for a, b in spans:
+        if not _metachar_or_edge(source, a - 1):
+            # `</x<CR>0>y`: bash reads `/x<CR>0` as one word, the grammar two.
+            walker.note_untrusted("redirect operand the parser split where bash does not")
         if source[b : b + 1] in (b"<", b">") and _is_descriptor_token(walker.span(a, b)):
             continue
-        if not (_metachar_or_edge(source, a - 1) and _metachar_or_edge(source, b)):
+        if not _metachar_or_edge(source, b):
             walker.note_untrusted("redirect operand the parser split where bash does not")
         words.append((a, b))
     return words

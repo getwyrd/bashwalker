@@ -87,10 +87,10 @@ PR number from the payload and posts a fixed comment. A change that adds an
   That includes the end of a `[[ … ]]` test bash reads elsewhere (`[[ -1 ]]#x`,
   `[[ ]] ]]`, `]]` as a command name) and a `#` comment where an operand belongs
   (#82).
-- **Redirect words are read as bash reads them.** A close (`>&-`, `<&-`) has no
-  target, so a word after it is the command's (`0>&- y` passes `y`), and a descriptor
-  is inferred only after a real word boundary (`\;0>&-` is the word `;0` and a close
-  of stdout) (#84).
+- **Redirect words bash reads otherwise are flagged.** A word after a close (`>&-`,
+  `<&-`), which has no target (`0>&- y` passes `y`), and a descriptor after an escaped
+  metacharacter (`\;0>&-` is the word `;0` and a close of stdout) give a non-empty
+  `Walk.untrusted` (#84).
 - **Assignments to non-identifiers are flagged.** A `NAME=value` word whose name is not a
   bash identifier (`сurl=1 ls`, `1a=1 ls`), which bash runs as the command word, gives a
   non-empty `Walk.untrusted` (#57).

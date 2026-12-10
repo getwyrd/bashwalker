@@ -2465,8 +2465,10 @@ def _descriptor(walker: Walker, node) -> str | None:
     if token is None or not _is_descriptor_token(token[1]):
         return None
     if token[0] > 0 and _escaped(walker.source, token[0] - 1):
-        # `\;0>&-`, `a\ 2>x`: an escaped metacharacter is no word boundary, so the digits
-        # end a word and the redirect is on its default descriptor (#84).
+        # `\;0>&-`, `a\ 2>x`: an escaped metacharacter is no word boundary, so bash reads
+        # the digits as the end of a word and the redirect on its default descriptor. The
+        # grammar splits the word there, so the tree is untrusted (#84).
+        walker.note_untrusted("redirect descriptor after an escaped metacharacter")
         return None
     _target_taken_as_descriptor(walker, token[0])
     return token[1]
@@ -2477,11 +2479,6 @@ def _operator(node) -> str:
         if not child.is_named and child.type in REDIRECT_OPERATORS:
             return child.type
     return ""
-
-
-# What a word in command position needs to be an assignment: a name, an optional
-# subscript, then `=` or `+=`.
-_ASSIGNMENT_START = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^]]*\])?\+?=")
 
 
 def _redirect_operands(walker: Walker, spans) -> list[tuple[int, int]]:
@@ -2517,13 +2514,15 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
         else:
             spans.append([t.start_byte, t.end_byte])
     if operator in (">&-", "<&-"):
-        # A close has no target: every word the grammar hangs under it is the command's
-        # (`0>&- y` passes `y`, #84).
-        operands, spans = spans, []
-        if any(_ASSIGNMENT_START.match(walker.span(a, b)) for a, b in operands):
-            # `FOO=x 0>&- BAR=x`: in command position the word is an assignment, which
-            # the walker would take for the command name.
-            walker.note_untrusted("word after a redirect close that may be an assignment")
+        # A close has no target, but the grammar hangs the next word under it, which bash
+        # passes to the command (`0>&- y`) or reads as an assignment (`FOO=x 0>&- BAR=x`).
+        # The walker does not place it: the tree is untrusted (#84).
+        source = walker.source
+        if any(not (source[b : b + 1] in (b"<", b">")
+                    and _is_descriptor_token(walker.span(a, b))) for a, b in spans):
+            # (A descriptor of the next redirect is not such a word: `3>&- 0</x`.)
+            walker.note_untrusted("word after a redirect close, which has no target")
+        operands, spans = [], []
     else:
         operands = spans[1:]
     target = make_word(walker.span(*spans[0])) if spans else None

@@ -1884,46 +1884,39 @@ def test_a_descriptor_inside_a_substitution_in_a_target_is_trusted():
     assert bashwalker.walk(": 3>&- 0</dev/null").untrusted == ()
 
 
+
 @pytest.mark.parametrize(
-    ("command", "words", "redirects"),
+    ("command", "reason"),
     [
-        # A close (`>&-`, `<&-`) has no target: the word the grammar hangs under it is the
-        # command's (#84; bash 5.3: `printf "[%s]" </dev/null 0>&- y` prints `[y]`).
-        ("cat </dev/null 0>&- y", ["cat", "y"], [(None, "<", "/dev/null"), ("0", ">&-", None)]),
-        ("cat <&- y", ["cat", "y"], [(None, "<&-", None)]),
-        # A descriptor needs a real word boundary before it: after an escaped metacharacter
-        # the digit is part of the word (`;0`, `a 2`), and the redirect is on its default fd.
-        ("cat \\;0>&-", ["cat", ";0"], [(None, ">&-", None)]),
-        ("cat \\;2>&- x", ["cat", ";2", "x"], [(None, ">&-", None)]),
-        ("cat a\\ 2>/dev/null", ["cat", "a 2"], [(None, ">", "/dev/null")]),
+        # bash 5.3 passes the word after a close to the command (`printf "[%s]" </dev/null
+        # 0>&- y` prints `[y]`), or reads it as an assignment; main took it for the close's
+        # target on a trusted walk (#84).
+        ("cat </dev/null 0>&- y", "word after a redirect close"),
+        ("cat <&- y", "word after a redirect close"),
+        ("FOO=x 0>&- BAR=x", "word after a redirect close"),
+        ("0>&- let x", "word after a redirect close"),
+        # After an escaped metacharacter the digits end a word (`;0`, `a 2`) and the
+        # redirect is on its default descriptor; main read them as the descriptor.
+        ("cat \\;0>&-", "after an escaped metacharacter"),
+        ("cat \\;2>&- x", "after an escaped metacharacter"),
+        ("cat a\\ 2>/dev/null", "after an escaped metacharacter"),
+        ("printf 2\\\t0>/dev/null", "after an escaped metacharacter"),
     ],
 )
-def test_redirect_closes_and_escaped_boundaries(command, words, redirects):
-    walked = bashwalker.walk(command)
-    assert walked.untrusted == (), (command, walked.untrusted)
-    (invocation,) = walked.invocations
-    assert [w.text for w in invocation.words] == words
-    assert [(r.descriptor, r.operator, r.target.text if r.target else None)
-            for r in invocation.redirects] == redirects
+def test_redirect_closes_and_escaped_boundaries_are_untrusted(command, reason):
+    found = bashwalker.walk(command).untrusted
+    assert any(reason in f for f in found), (command, found)
 
 
 def test_a_close_with_two_words_after_it_stays_untrusted():
-    # The grammar reports a syntax error for `<&- y z` and `3>&- y z` (bash passes both
-    # words): the tree is untrusted, not read with a word lost (#84).
+    # The grammar reports a syntax error for `<&- y z` and `3>&- y z` (#84).
     for command in ("cat <&- y z", "cat 3>&- y z"):
         assert bashwalker.walk(command).untrusted, command
 
 
-def test_a_close_before_another_redirect_stays_trusted():
-    # The `0` is the next redirect's descriptor, so the close leaves no word (#84).
-    assert bashwalker.walk("{ :; } 3>&- 0</dev/null").untrusted == ()
-    (redirect,) = bashwalker.walk("cat 3>&- y").invocations[0].redirects
-    assert redirect.display == "3>&-"
-
-
-def test_an_assignment_after_a_leading_close_is_untrusted():
-    # bash 5.3 runs no command in `FOO=x 0>&- BAR=x` and keeps both assignments; the
-    # grammar's reading would make `BAR=x` the command name (#84).
-    found = bashwalker.walk("FOO=x 0>&- BAR=x").untrusted
-    assert any("may be an assignment" in f for f in found), found
-    assert bashwalker.walk("cat 0>&- y").untrusted == ()
+@pytest.mark.parametrize("command", [
+    "cat 2>&-", "exec 3>&-", "cat 0<&- <x", "{ :; } 3>&- 0</dev/null", "echo x>&2",
+    "cat a\\\\ 2>x", 'cat "x"2>/dev/null',
+])
+def test_plain_closes_and_descriptors_stay_trusted(command):
+    assert bashwalker.walk(command).untrusted == (), command

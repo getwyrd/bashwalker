@@ -1651,6 +1651,11 @@ def _test_command(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ())
         extra = [make_word(walker.span(start, end)) for start, end in recovered]
         words.extend(extra)
         walker.layer.words.extend(extra)
+        # The Rule 1 check of `[ … ]`'s words reads only the text inside the brackets:
+        # judge the whole argument list as `test`'s too (`[ x ] </x $y`, #82).
+        whole = "test " + " ".join(w.source for w in words[1:])
+        if _unproven_arithmetic(parse_source(whole.encode()).root_node):
+            walker.note_untrusted("arithmetic on a value the walker cannot prove is a number")
     if any(r.operator in INPUT_OPERATORS or r.operator == "<>" for r in loose):
         stdin = UNKNOWN  # a loose `<` inside the test reads a file the tree does not give
     walker.layer.invocations.append(

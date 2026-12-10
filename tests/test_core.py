@@ -129,6 +129,10 @@ UNTRUSTED = {
     "cat </dev/null y\rz": "redirect operand the parser split",
     "[ x ] </dev/null y\rz": "redirect operand the parser split",
     "[ x ] </dev/null\r0>/dev/null": "redirect operand the parser split",
+    # `[`'s arguments after a redirect are checked as `test`'s, as those inside (#82).
+    "[ x ] </dev/null $y": "arithmetic on a value",
+    "[ x ] <<E $y\nh\nE": "arithmetic on a value",
+    "[ x ] </dev/null -v \"a[$(id)]\"": "arithmetic on a value",
     # bash 5.3 reads a number past INT_MAX as a word: `echo y 2147483648>&2` prints it.
     "echo y 2147483648>&2": "redirect descriptor bash reads as a word",
     "[ x ] </dev/null y 2147483648>&2": "redirect descriptor bash reads as a word",

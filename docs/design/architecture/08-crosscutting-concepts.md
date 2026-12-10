@@ -96,12 +96,28 @@ The hard cases:
 - a tilde-prefix where `lex_word()` finds one (`~user`, `a=~`), or right after a brace,
   whose empty alternative may leave it at the start of a word (`{,}~/z`), is unresolved,
   the `/…` after it literal;
-- under `globstar`, `**/` also matches no directory (`parent/**/leaf` gives
-  `parent/leaf`), so a `/` after a `*`, an unquoted expansion or a brace that may give
-  `**` is unresolved;
+- pathname expansion does not keep the slashes after a part that may glob (#73): under
+  `globstar`, `**/` also matches no directory, however the `/` is quoted or whatever empty
+  brace alternative stands before it (`parent/**/leaf`, `parent/**"/leaf"` and
+  `parent/**{,}/leaf` give `parent/leaf`), and bash collapses repeated slashes after a
+  directory a glob matched, globstar off too (`p?//leaf` gives `pa/leaf`, `p?/sub//f`
+  gives `pa/sub/f`). Rather than model when, every `/` after an unquoted `*`, `?`, `[`,
+  an unquoted expansion or substitution, or a brace holding one is unresolved, quoted or
+  not. A tilde-prefix and a quoted expansion do not glob, so `~/x`, `"$x"/y`, `a/b` and
+  `src/*.py` keep all their literal text; the cost falls on paths after an unquoted
+  expansion or a glob directory (`$HOME/.config/app` gives the literals `.config` and
+  `app`, its slashes unresolved; `src/*/x.py` gives `src/` and `x.py`);
+- an unquoted expansion whose value ends in `\` turns the quoted character after it into a
+  pattern character (#73: with `x='\'`, `a$x"*b"` matches the file `a\b`). After an
+  unquoted expansion or substitution, the first quoted or escaped character, with any
+  quoted backslashes before it, is unresolved when it is a pattern character (`*?[]`,
+  extglob's `+@!()|`) or a backslash; a `""`, a quoted expansion or a brace before it,
+  which may give nothing, does not stop this. Any other character stays literal (`\s`
+  matches `s`: `$x"suffix"` keeps `suffix`);
 - arithmetic, parameter, command and process substitutions are unresolved, their inner
   text included. Where the scanner does not prove where one ends (quotes in `${…}`, `$[…]`
-  or backticks, a subscript in `${…}`, which may hold a `}` (`${a[foo}bar]}`), a comment,
+  or backticks, a subscript in `${…}`, which may hold a `}` (`${a[foo}bar]}`), a bash 5.3
+  `${ cmd; }` or `${| cmd; }`, whose command may hold a `}` (#73), a comment,
   here-doc or `case` in `$(…)`, more than 50 levels of nesting), or meets an unclosed
   quote, a line continuation (bash removes it first, so `$HO\<newline>ME` is `$HOME`), a
   stray `(` or a metacharacter, the rest of the word is one unresolved part.

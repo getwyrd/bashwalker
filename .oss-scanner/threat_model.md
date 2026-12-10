@@ -70,9 +70,11 @@ PR number from the payload and posts a fixed comment. A change that adds an
   pattern word is literal only when it matches its own text (never under a possible
   `nocasematch`) and a regex word never is; a literal word part (`Word.parts`) is text
   bash puts in the word as written, never a variable name, a substitution's command text
-  or a decoded escape; a stdin other than `unknown` is where
-  bash really reads from, and a literal feed holds exactly the bytes bash sends (a
-  here-doc body with its leading blank lines and indentation, #70). When the walker cannot prove a fact it reports the worst case
+  or a decoded escape, nor a `/` after a part that may glob (pathname expansion may drop
+  or collapse it) or a quoted pattern character an expansion's trailing `\` may
+  activate; a stdin other than `unknown` is where bash really reads from, and a literal
+  feed holds exactly the bytes bash sends (a here-doc body with its leading blank lines
+  and indentation, #70). When the walker cannot prove a fact it reports the worst case
   (`Walk.untrusted`, a non-literal word, `unknown` stdin) or raises `ParseRefused`.
 - **The shell's stdin is not closed unseen.** Any write or `unset` of `BASH_XTRACEFD`,
   whose `unset` closes the descriptor it names, makes the tree untrusted.

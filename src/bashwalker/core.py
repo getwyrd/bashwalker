@@ -143,8 +143,9 @@ class WordPart:
     expands, substitutes or decodes is literal, so ``text`` is never a variable name,
     the text of a nested command or a decoded escape. An unresolved part has ``text``
     None: an expansion, a substitution, ``$'…'``, ``$"…"``, a glob, a bracket expression,
-    a brace expression, a tilde-prefix, a line continuation, or a rest of the word the
-    walker does not follow.
+    a brace expression, a tilde-prefix, a line continuation, a ``/`` after a part that
+    may glob or a quoted pattern character after an unquoted expansion (``word_parts``),
+    or a rest of the word the walker does not follow.
 
     ``source`` is the part as written, quote marks included (the parts' sources join to
     the word's source). ``quoting`` is how it is written: ``unquoted``, ``single``,
@@ -403,6 +404,9 @@ _BRACKET_OPENS = frozenset("[$`~<>")
 _BRACKET_CLOSES = frozenset("]$`~<>")
 _BRACE_JOINS = frozenset("$`~=:\\")
 _NAME_EXPANSION = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*")
+# Characters a `\` changes in a pattern: the glob and bracket characters, extglob's, and
+# the backslash itself.
+_PATTERN_CHARS = frozenset("*?[]\\+@!()|")
 
 
 def _quoted_end(s: str, j: int, depth: int) -> int | None:
@@ -508,6 +512,8 @@ def _expansion_end(s: str, i: int, depth: int = 0) -> int | None:
     if c in "<>":
         return _nested_end(s, i + 2, ")", depth) if after == "(" else None
     if after == "{":
+        if s[i + 2 : i + 3] in (" ", "\t", "\n", "|"):
+            return None  # bash 5.3 `${ cmd; }` or `${| cmd; }`: a command, which may hold `}`
         return _nested_end(s, i + 2, "}", depth)
     if after == "(":
         return _nested_end(s, i + 2, ")", depth)
@@ -522,20 +528,26 @@ def word_parts(source: str) -> tuple[WordPart, ...]:
     parts (``WordPart``), in order. Executes nothing and reads no shell state.
 
     A part is unresolved when ``lex_word`` would give one of its causes for it, so a word
-    is literal exactly when all its parts are. Two more rules keep a literal part's text
+    is literal exactly when all its parts are. These rules keep a literal part's text
     in what bash makes of the word:
     - a bracket expression matches one character, so the text in it is not output. An
       unquoted expansion may give a ``[`` or ``]`` (``a='[' b=']'; echo ${a}mid${b}``
       prints ``m``), so everything from the first unquoted ``[`` or unquoted unresolved
       part to the last unquoted ``]`` or unquoted unresolved part after it is one
       unresolved part;
-    - under ``globstar``, ``**/`` also matches no directory (``parent/**/leaf`` gives
-      ``parent/leaf``), so a ``/`` after a ``*``, an unquoted expansion or a brace that
-      may give ``**`` is unresolved;
+    - pathname expansion does not keep the slashes after a part that may glob: under
+      ``globstar`` ``**/`` matches no directory, however the ``/`` is quoted
+      (``parent/**"/leaf"`` gives ``parent/leaf``), and bash collapses repeated slashes
+      after a directory a glob matched (``p?//leaf`` gives ``pa/leaf``). So every ``/``
+      after an unquoted ``*``, ``?``, ``[``, unquoted expansion or brace holding one is
+      unresolved, quoted or not;
+    - an unquoted expansion whose value ends in ``\\`` turns the quoted character after
+      it into a pattern character (with ``x='\\'``, ``a$x"*b"`` matches ``a\\b``), so
+      that character, with any quoted backslashes before it, is unresolved;
     - where the scanner does not prove where a part ends (an unclosed quote, a ``case``
-      or comment in ``$(…)``, quotes or a subscript in ``${…}``, quotes in backticks, a
-      line continuation, a stray ``(`` or metacharacter), the rest of the word is one
-      unresolved part.
+      or comment in ``$(…)``, quotes or a subscript in ``${…}``, a bash 5.3 ``${ cmd; }``
+      or ``${| cmd; }``, quotes in backticks, a line continuation, a stray ``(`` or
+      metacharacter), the rest of the word is one unresolved part.
     """
     # Segments: [start, end, text or None, quoting, opens a bracket, closes a bracket].
     segs: list[list] = []
@@ -675,21 +687,8 @@ def word_parts(source: str) -> tuple[WordPart, ...]:
     if i < n:
         add(i, n, None, "unquoted", True, True)
 
-    # Under globstar `**/` also matches no directory (`parent/**/leaf` gives `parent/leaf`):
-    # the `/` after what may be a `**` is unresolved.
-    globbed: list[list] = []
-    for seg in segs:
-        last = globbed[-1] if globbed else None
-        if seg[2] == "/" and seg[3] == "unquoted" and last is not None and last[1] == seg[0]:
-            written = source[last[0] : last[1]]
-            if last[2] is None and last[3] == "unquoted" and _may_be_globstar(written):
-                globbed.append([seg[0], seg[1], None, "unquoted", False, False, "slash"])
-                continue
-            if len(last) > 6:
-                last[1] = seg[1]  # the `/`s that follow it
-                continue
-        globbed.append(seg)
-    segs = [seg[:6] for seg in globbed]
+    activated = _after_expansion_backslash(source, segs)
+    segs = _slashes_after_glob(source, segs, activated)
 
     # A possible bracket expression, with everything in it, is one unresolved part.
     opener = next((k for k, seg in enumerate(segs) if seg[4]), None)
@@ -715,15 +714,101 @@ def word_parts(source: str) -> tuple[WordPart, ...]:
     )
 
 
-def _may_be_globstar(written: str) -> bool:
-    """Whether an unquoted unresolved part may be, or end, a ``**`` path component: a
-    ``*``, a substitution or expansion (whose text bash pathname-expands), or a brace
-    holding either."""
-    if written == "*":
-        return True
+def _after_expansion_backslash(source: str, segs: list[list]) -> set[int]:
+    """Leave unresolved the quoted characters an unquoted expansion's trailing ``\\`` may
+    turn into a pattern; return where those parts start.
+
+    bash quotes a quoted character in a pattern with a ``\\``, and an unquoted ``\\`` an
+    expansion gives escapes that one instead: with ``x='\\'``, ``a$x"*b"`` matches the file
+    ``a\\b``. So after an unquoted expansion or substitution, the first quoted (or
+    escaped) character, with any quoted backslashes before it, is unresolved when it is
+    a pattern character or a backslash (``\\a`` matches ``a``); a part that may give
+    nothing (``""``, a quoted expansion, a brace) does not stop it. ``segs`` is changed
+    in place."""
+    activated: set[int] = set()
+    out: list[list] = []
+    pending = False  # what comes before may end in a `\` that quotes the next character
+    for seg in segs:
+        start, end, text, quoting = seg[:4]
+        written = source[start:end]
+        if text is None:
+            if quoting == "unquoted" and written[0] != "{":
+                pending = written[0] in "$`" and written != "$"
+            out.append(seg)
+            continue
+        if not pending or text == "":
+            out.append(seg)
+            continue
+        if (quoting == "unquoted" and written[0] != "\\") or text[0] not in _PATTERN_CHARS:
+            pending = False  # an unquoted character, or one `\` leaves alone (`\a` is `a`)
+            out.append(seg)
+            continue
+        lead = len(text) - len(text.lstrip("\\"))
+        take = min(lead + 1, len(text))
+        pending = take == lead  # only backslashes: the one after may still be quoted
+        if quoting == "single" and take < len(text):
+            cut = start + 1 + take
+            out.append([start, cut, None, quoting, "[" in text[:take], "]" in text[:take]])
+            out.append([cut, end, text[take:], quoting, False, False])
+        else:
+            out.append([start, end, None, quoting, "[" in text, "]" in text])
+        activated.add(start)
+    segs[:] = out
+    return activated
+
+
+def _slashes_after_glob(source: str, segs: list[list], activated: set[int]) -> list[list]:
+    """Leave unresolved every ``/`` after a part that may glob, quoted or not.
+
+    Pathname expansion does not keep them as written: under ``globstar`` a ``**/`` matches
+    no directory, the ``/`` with it, however the ``/`` is quoted (``parent/**"/leaf"`` and
+    ``parent/**{,}/leaf`` give ``parent/leaf``), and bash collapses repeated slashes after
+    a directory a glob matched, globstar off too (``p?//leaf`` gives ``pa/leaf``,
+    ``p?/sub//f`` gives ``pa/sub/f``). A part may glob when it is an unquoted ``*``,
+    ``?`` or ``[``, an unquoted expansion or substitution (whose text bash
+    pathname-expands), a brace holding either, or a quoted character an expansion's
+    ``\\`` may turn into a pattern; a tilde-prefix or a quoted expansion does not."""
+    out: list[list] = []
+    globbing = False
+    for seg in segs:
+        start, end, text, quoting = seg[:4]
+        if text is None:
+            globbing = globbing or _may_glob(source[start:end], quoting, start in activated)
+            out.append(seg)
+            continue
+        if not globbing or "/" not in text:
+            out.append(seg)
+            continue
+        # Split the text at its slashes; only a single-quoted part holds more than one
+        # character, and its quote marks go with its first and last pieces.
+        # A part split before (`_after_expansion_backslash`) may have lost its opening one.
+        offset = start + (source[start] == "'")
+        runs = [m.span() for m in re.finditer(r"/+|[^/]+", text)]
+        for a, b in runs:
+            if len(text) == 1:
+                piece_start, piece_end = start, end
+            else:
+                piece_start = start if a == 0 else offset + a
+                piece_end = end if b == len(text) else offset + b
+            if text[a] != "/":
+                out.append([piece_start, piece_end, text[a:b], quoting, False, False])
+                continue
+            last = out[-1] if out else None
+            if last is not None and last[2] is None and last[3] == quoting and len(last) > 6:
+                last[1] = piece_end  # the `/`s that follow it
+            else:
+                out.append([piece_start, piece_end, None, quoting, False, False, "slash"])
+    return [seg[:6] for seg in out]
+
+
+def _may_glob(written: str, quoting: str, activated: bool) -> bool:
+    """Whether an unresolved part may be, or give, a pattern character bash
+    pathname-expands (``_slashes_after_glob``)."""
+    if quoting != "unquoted":
+        return activated
     if written[0] == "{":
-        return any(c in written for c in "*$`")
-    return len(written) > 1 and written[0] in "$`<>"
+        return any(c in written for c in "*?[$`")
+    return written not in ("$", "}") and written[0] != "~"
 
 
 def _brace_end(s: str, j: int) -> int | None:

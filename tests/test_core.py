@@ -1919,3 +1919,11 @@ def test_a_close_before_another_redirect_stays_trusted():
     assert bashwalker.walk("{ :; } 3>&- 0</dev/null").untrusted == ()
     (redirect,) = bashwalker.walk("cat 3>&- y").invocations[0].redirects
     assert redirect.display == "3>&-"
+
+
+def test_an_assignment_after_a_leading_close_is_untrusted():
+    # bash 5.3 runs no command in `FOO=x 0>&- BAR=x` and keeps both assignments; the
+    # grammar's reading would make `BAR=x` the command name (#84).
+    found = bashwalker.walk("FOO=x 0>&- BAR=x").untrusted
+    assert any("may be an assignment" in f for f in found), found
+    assert bashwalker.walk("cat 0>&- y").untrusted == ()

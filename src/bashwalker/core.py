@@ -2479,6 +2479,11 @@ def _operator(node) -> str:
     return ""
 
 
+# What a word in command position needs to be an assignment: a name, an optional
+# subscript, then `=` or `+=`.
+_ASSIGNMENT_START = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^]]*\])?\+?=")
+
+
 def _redirect_operands(walker: Walker, spans) -> list[tuple[int, int]]:
     """The command words among ``spans``, the words the grammar hangs under a redirect
     after its target or here-doc delimiter. A word written right before a redirect
@@ -2515,6 +2520,10 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
         # A close has no target: every word the grammar hangs under it is the command's
         # (`0>&- y` passes `y`, #84).
         operands, spans = spans, []
+        if any(_ASSIGNMENT_START.match(walker.span(a, b)) for a, b in operands):
+            # `FOO=x 0>&- BAR=x`: in command position the word is an assignment, which
+            # the walker would take for the command name.
+            walker.note_untrusted("word after a redirect close that may be an assignment")
     else:
         operands = spans[1:]
     target = make_word(walker.span(*spans[0])) if spans else None

@@ -112,7 +112,7 @@ class Stdin:
     - ``literal``: the simple command's own here-string whose word is literal (``value``
       is the word with the newline bash appends), or its own here-doc whose delimiter is
       quoted (or unquoted with no ``$``, `` ` `` or ``\\`` in its body; ``value`` is the
-      body). A literal feed is never passed into a compound command or a substitution
+      body exactly as bash reads it, its leading blank lines and indentation included). A literal feed is never passed into a compound command or a substitution
       (their commands share it, and one may consume part of it before another reads), and
       a substitution in a later redirect makes it ``unknown``;
     - ``unknown``: everything else, including every ``<path``: what a path names (a
@@ -2186,16 +2186,17 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
                 rest = ctx.stdin
             walker.visit(child, replace(ctx, stdin=rest, role=None), depth + 1)
     feed = UNKNOWN
+    # The body as bash reads it, from the source: the grammar's body node starts at its
+    # first non-blank character, so it would drop leading blank lines and indentation (#70).
+    text = _heredoc_text(walker, body) if body is not None else ""
     if delimiter is not None and body is not None and operator == "<<":
         delim = walker.text(delimiter)
-        text = walker.text(body)
         if delim[:1] in ("'", '"') and _QUOTED_DELIMITER.fullmatch(delim):
             feed = Stdin("literal", text)
         elif _PLAIN_DELIMITER.fullmatch(delim) and not any(c in text for c in "$`\\"):
             feed = Stdin("literal", text)
     if body is not None:
         # Literal by the same forms as the feed, before a later redirect may consume it.
-        text = _heredoc_text(walker, body)
         word = Word(text=text, literal=feed.kind == "literal", source=text)
         walker.layer.construct_words.append(ConstructWord(role="heredoc_body", word=word))
     if nested_substitutions:

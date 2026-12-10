@@ -1844,3 +1844,12 @@ def test_redirect_operands_leave_out_descriptors(command, words):
     assert walked.untrusted == (), (command, walked.untrusted)
     (invocation,) = walked.invocations
     assert [w.text for w in invocation.words] == words
+
+
+def test_a_long_numeric_descriptor_is_read_without_converting_it():
+    # A run of digits longer than Python's int() limit (4,300 digits), within the input
+    # cap, gives a walk, not a ValueError (#82). Leading zeros keep the value 1, a
+    # descriptor (the grammar reports a syntax error on it, so the tree is untrusted).
+    walked = bashwalker.walk("echo x " + "0" * 4400 + "1>/dev/null")
+    assert [w.text for w in walked.invocations[0].words] == ["echo", "x"]
+    assert bashwalker.walk("echo x " + "9" * 4400 + ">/dev/null").untrusted

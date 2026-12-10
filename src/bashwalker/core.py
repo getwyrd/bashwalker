@@ -2435,7 +2435,10 @@ def _is_descriptor_token(text: str) -> bool:
     if _NUMBER_DESCRIPTOR.fullmatch(text):
         # bash 5.3 reads a number past INT_MAX as a word (`echo y 2147483648>&2` prints
         # `y 2147483648`), #82.
-        return int(text) <= 2**31 - 1
+        # Compared as digits: `int()` refuses a string of more than 4,300 digits, which
+        # fits in the input cap.
+        digits = text.lstrip("0") or "0"
+        return len(digits) < 10 or (len(digits) == 10 and digits <= "2147483647")
     return bool(_NAMED_DESCRIPTOR.fullmatch(text))
 
 

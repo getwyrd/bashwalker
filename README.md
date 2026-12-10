@@ -26,7 +26,7 @@ tree-sitter and tree-sitter-bash are pinned exactly, because every fact depends 
 
 ## Status
 
-Early: 0.1.5, on PyPI. Install it pinned exactly: `pip install bashwalker==0.1.5`. Releases before 0.1.5 install from git ([architecture §7.1](https://github.com/getwyrd/bashwalker/blob/main/docs/design/architecture/07-deployment-view.md#71-what-the-user-gets)).
+Early: 0.2.0, on PyPI. Install it pinned exactly: `pip install bashwalker==0.2.0`. Releases before 0.1.5 install from git ([architecture §7.1](https://github.com/getwyrd/bashwalker/blob/main/docs/design/architecture/07-deployment-view.md#71-what-the-user-gets)).
 
 Each released file, on PyPI and on the GitHub release, carries a Sigstore build-provenance attestation from the release workflow. To check one: `gh attestation verify <file> --repo getwyrd/bashwalker`.
 

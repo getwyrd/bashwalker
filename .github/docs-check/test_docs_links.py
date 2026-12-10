@@ -242,6 +242,12 @@ class PypiReadme(DocsLinks):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(f"README.md:1: broken link: {missing}", result.stdout)
 
+    def test_a_very_long_repository_link_is_checked_quickly(self) -> None:
+        dest = f"{REPO}/blob/main/" + "a/" * 200_000 + "x.md"
+        result = self.readme(f"See [m]({dest}).\n")
+        self.assertEqual(result.returncode, 1, result.stdout[-300:] + result.stderr[-300:])
+        self.assertIn("README.md:1: broken link:", result.stdout)
+
     def test_without_a_pypi_readme_relative_links_stay_allowed(self) -> None:
         for pyproject in ('[project]\nname = "x"\n', 'not toml ['):
             with self.subTest(pyproject=pyproject):

@@ -309,11 +309,12 @@ def pypi_readme(root: str, files: set[str]) -> tuple[str | None, str | None]:
     return readme, (source.rstrip("/") if source else None)
 
 
-def repo_paths(dest: str, source: str | None) -> list[str] | None:
+def repo_paths(dest: str, source: str | None, depth: int) -> list[str] | None:
     """The repo-relative paths a link to the repository on GitHub may name, or None.
 
     The ref may hold slashes (`release/0.1`), so every split of what follows `/blob/` or
-    `/tree/` into a ref and a path is a candidate, shortest ref first."""
+    `/tree/` into a ref and a path is a candidate. Only paths of at most `depth`
+    segments, the deepest tracked one, can match, so the work stays linear."""
     if source is None:
         return None
     m = re.match(re.escape(source) + r"/(?:blob|tree)/([^#?]*)", dest)
@@ -322,7 +323,7 @@ def repo_paths(dest: str, source: str | None) -> list[str] | None:
     parts = m.group(1).rstrip("/").split("/")
     if len(parts) < 2 or not parts[0]:
         return None
-    return ["/".join(parts[i:]) or "." for i in range(1, len(parts))]
+    return ["/".join(parts[i:]) or "." for i in range(max(1, len(parts) - depth), len(parts))]
 
 
 # --- driver ---------------------------------------------------------------------------
@@ -351,6 +352,7 @@ def main() -> int:
             parent = posixpath.dirname(parent)
 
     readme, source = pypi_readme(root, files)
+    depth = max((p.count("/") + 1 for p in tracked), default=1)
     broken = []
     checked = 0
     md_files = sorted(p for p in tracked if p.endswith(".md"))
@@ -366,7 +368,7 @@ def main() -> int:
                 if not link.dest.startswith("#") and not SCHEME_RE.match(link.dest):
                     broken.append(f"{path}:{link.line}: relative link breaks on PyPI: {link.dest}")
                     continue
-                in_repo = repo_paths(link.dest, source)
+                in_repo = repo_paths(link.dest, source, depth)
                 if in_repo is not None:
                     checked += 1
                     if not any(c in files or c in dirs for c in in_repo):

@@ -2454,6 +2454,21 @@ def _operator(node) -> str:
     return ""
 
 
+def _redirect_operands(walker: Walker, spans) -> list[tuple[int, int]]:
+    """The command words among ``spans``, the words the grammar hangs under a redirect
+    after its target or here-doc delimiter. A word written right before a redirect
+    operator is that redirect's descriptor, not a word (`y 0</dev/null`, #82). A word
+    bash does not end where the grammar does (`y<CR>z`) makes the tree untrusted."""
+    source, words = walker.source, []
+    for a, b in spans:
+        if source[b : b + 1] in (b"<", b">") and _is_descriptor_token(walker.span(a, b)):
+            continue
+        if not (_metachar_or_edge(source, a - 1) and _metachar_or_edge(source, b)):
+            walker.note_untrusted("redirect operand the parser split where bash does not")
+        words.append((a, b))
+    return words
+
+
 def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]:
     descriptor = _descriptor(walker, node)
     operator = _operator(node)
@@ -2496,7 +2511,7 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
         relative=readable and _is_relative_target(operator, target),
     )
     if len(spans) > 1:
-        walker.operands[id(record)] = [(a, b) for a, b in spans[1:]]
+        walker.operands[id(record)] = _redirect_operands(walker, spans[1:])
     walker.layer.redirects.append(record)
     return [record]
 
@@ -2583,7 +2598,7 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
                    for a, b in arguments):
             # `<<E a<CR>b`: one word to bash, two pieces in the tree.
             walker.note_untrusted("here-doc argument the parser split where bash does not")
-        walker.operands[id(record)] = [(a, b) for a, b in arguments]
+        walker.operands[id(record)] = _redirect_operands(walker, arguments)
     walker.layer.redirects.append(record)
     return [record, *nested]
 
@@ -2729,6 +2744,7 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
         walker.note_untrusted("enable with a builtin name, which changes what a command name runs")
     if any(
         i.kind == "command" and not i.assignments and i.words and i.words[0].source == "]]"
+        and i.time_reserved  # after a leading redirect (`</x ]]`) it is a command name
         for i in layer.invocations
     ):
         # bash reads an unquoted `]]` in command position as the reserved word, so

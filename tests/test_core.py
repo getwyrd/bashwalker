@@ -125,6 +125,9 @@ UNTRUSTED = {
     "[[ x || ]] ]]": "]] that does not end a word",
     "true && ]]": "]] as a command name",
     "]] x": "]] as a command name",
+    # A word after a redirect target that bash does not split where the grammar does.
+    "cat </dev/null y\rz": "redirect operand the parser split",
+    "[ x ] </dev/null y\rz": "redirect operand the parser split",
     "[[ a == #x ]]": "syntax error",  # the grammar fails here itself
     "declare -a 'x[b[0]+$(touch m)0]=1'": "subscript with a substitution",
     "a['$(touch m)0']=1": "subscript with a substitution",
@@ -1815,3 +1818,24 @@ def test_literal_heredoc_feed_is_what_bash_sends(line):
     )
     assert run.returncode == 0, run.stderr
     assert run.stdout.decode() == HEREDOC_FEEDS[line]
+
+
+@pytest.mark.parametrize(
+    ("command", "words"),
+    [
+        # A word written right before a redirect operator is its descriptor, not an
+        # argument (#82; bash 5.3 runs `cat y` for the first).
+        ("cat </dev/null y 0</dev/null", ["cat", "y"]),
+        ("[ x ] </dev/null y 0</dev/null", ["[", "x", "]", "y"]),
+        ("cat <a b {fd}>/dev/null c", ["cat", "b", "c"]),
+        ("cat <a 1x>/dev/null", ["cat", "1x"]),  # not a descriptor: an argument
+        # After a leading redirect or an assignment, `]]` is an ordinary command name.
+        ("< /dev/null ]]", ["]]"]),
+        ("x=1 ]]", ["]]"]),
+    ],
+)
+def test_redirect_operands_leave_out_descriptors(command, words):
+    walked = bashwalker.walk(command)
+    assert walked.untrusted == (), (command, walked.untrusted)
+    (invocation,) = walked.invocations
+    assert [w.text for w in invocation.words] == words

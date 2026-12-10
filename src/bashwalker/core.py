@@ -2485,7 +2485,7 @@ def _skipped_word_before(source: bytes, at: int, floor: int = 0) -> bool:
     """Whether the blanks before `at` hide a character the grammar skips as space but
     bash reads as a word (`3>&1 <CR> 0<x`, a vertical tab or form feed too; #84). The
     scan stops at ``floor``, the end of the word before, which the grammar did parse
-    (`a\  0<x` ends that word with an escaped space)."""
+    (`a\\  0<x` ends that word with an escaped space)."""
     i = at - 1
     while i >= floor and source[i : i + 1] in (b" ", b"\t"):
         if _escaped(source, i):  # `\ ` is a word to bash

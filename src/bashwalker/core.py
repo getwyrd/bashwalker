@@ -1324,9 +1324,9 @@ class Walker:
         # them under the redirect, bash passes them to the command. Keyed by the
         # redirect's id until the simple command that owns the redirect takes them.
         self.operands: dict[int, list[tuple[int, int]]] = {}
-        # Where each redirect target written so far ends, so a later redirect's
-        # descriptor inside one is caught (`>& 2>f`, #82).
-        self.target_spans: list[tuple[int, int]] = []
+        # Where each redirect target starts, so a later redirect's descriptor that is
+        # the same token is caught (`>& 2>f`, #82).
+        self.target_starts: set[int] = set()
         # Per invocation, in the same order: its command node's byte span and whether a
         # loop or function body around it may run it again after later commands.
         self.spans: list[tuple[int, int, bool]] = []
@@ -2455,10 +2455,12 @@ def _is_descriptor_token(text: str) -> bool:
 
 
 def _target_taken_as_descriptor(walker: Walker, start: int) -> None:
-    """A descriptor that lies in the target of the redirect before it is that target:
+    """A descriptor that is also the target of the redirect before it is that target:
     in `>&2>f` and `>& 2>f` bash reads `>&2` then `>f`, so the last one is stdout's,
-    where the grammar reads `2` as this redirect's descriptor (#82)."""
-    if any(a <= start < b for a, b in walker.target_spans):
+    where the grammar reads `2` as this redirect's descriptor (#82). The two are the same
+    token, so they start at the same byte; a descriptor inside a substitution in a
+    target (`>"$(echo 2>x)"`) does not."""
+    if start in walker.target_starts:
         walker.note_untrusted("redirect descriptor that is the target of the one before")
 
 
@@ -2523,7 +2525,7 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
     target = make_word(walker.span(*spans[0])) if spans else None
     if spans:
         a, b = spans[0]
-        walker.target_spans.append((a, b))
+        walker.target_starts.add(a)
         if not _metachar_or_edge(walker.source, b):
             # `</x<CR> y`: the carriage return is part of bash's filename (#82).
             walker.note_untrusted("redirect target the parser ends where bash does not")

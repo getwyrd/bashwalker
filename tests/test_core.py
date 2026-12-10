@@ -1882,3 +1882,9 @@ def test_a_descriptor_after_and_and_is_not_a_target():
     walked = bashwalker.walk("true &&2>/dev/null true")
     assert walked.untrusted == ()
     assert [r.descriptor for r in walked.invocations[1].redirects] == ["2"]
+
+
+def test_a_descriptor_inside_a_substitution_in_a_target_is_trusted():
+    # The `2` is the inner command's descriptor, not the outer target's (#82).
+    walked = bashwalker.walk('echo >"$(echo 2>/dev/null; echo name)"')
+    assert walked.untrusted == ()

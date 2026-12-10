@@ -1514,6 +1514,97 @@ def test_rule5_limits_are_the_callers():
     assert len(bashwalker.walk("a; b; c").invocations) == 3
 
 
+def test_rule5_prefix_reclassification_is_linear(monkeypatch):
+    # #76: a command whose words may expand to nothing (`a=1 $e`) makes its prefixes
+    # standalone. That must touch only its own records, not the walk's whole list, or a
+    # line of N such commands does N² work the work budget never counts.
+    iterated = []
+
+    class Counted(list):
+        def __iter__(self):
+            for item in super().__iter__():
+                iterated.append(1)
+                yield item
+
+        def __getitem__(self, key):
+            # A slice is read without `__iter__`: count what it copies.
+            got = super().__getitem__(key)
+            iterated.extend([1] * (len(got) if isinstance(key, slice) else 1))
+            return got
+
+    class CountedWalk(core.Walk):
+        def __setattr__(self, name, value):
+            if name == "assignments" and not isinstance(value, Counted):
+                value = Counted(value)
+            super().__setattr__(name, value)
+
+    monkeypatch.setattr(core, "Walk", CountedWalk)
+    limits = bashwalker.Limits(max_input_bytes=1 << 20, max_work=1 << 20)
+    # `declare -p` assigns nothing and takes its records back out of the walk's list:
+    # that too must read only its own part of the list.
+    units = (
+        ("a=1 $e;", 1),
+        ("a=1 b=2 $e;", 2),
+        ("a=1 ls;", 1),
+        ("$e;", 0),
+        ("a=1 ls; declare -p b=1;", 1),
+    )
+    for unit, per in units:
+        for n in (300, 2000):
+            iterated.clear()
+            walked = bashwalker.walk(unit * n, limits)
+            assert len(walked.assignments) == per * n
+            # The checks after the walk read the list a few times; a rebuild per command
+            # would read it about n²/2 times.
+            assert len(iterated) <= 10 * per * n, (unit, n, len(iterated))
+
+
+def test_prefix_records_are_the_same_in_both_lists():
+    # #76: `Invocation.assignments` and `Walk.assignments` hold the same records, in the
+    # same order, after prefixes are made standalone: across commands, in functions and
+    # in substitutions (they all share the walk's one list).
+    def check(command, expected):
+        walked = bashwalker.walk(command)
+        assert [(a.name, a.role) for a in walked.assignments] == expected, command
+        position = {id(a): i for i, a in enumerate(walked.assignments)}
+        assert len(position) == len(walked.assignments), command
+        for invocation in walked.invocations:
+            at = [position.get(id(a)) for a in invocation.assignments]
+            assert None not in at, (command, invocation)
+            assert at == sorted(at), (command, invocation)
+
+    check(
+        "a=1 $e; b=2 ls; c=3 d=4 $e; f=5 $e",
+        [("a", "standalone"), ("b", "prefix"), ("c", "standalone"), ("d", "standalone"),
+         ("f", "standalone")],
+    )
+    check(
+        "g() { a=1 $e; b=2 ls; c=3 $(d=4 $e); }; e=5 $e",
+        [("a", "standalone"), ("b", "prefix"), ("c", "standalone"), ("d", "standalone"),
+         ("e", "standalone")],
+    )
+    check(
+        "a=$(b=1 $e; c=2 ls) d=3 $e",
+        [("a", "standalone"), ("b", "standalone"), ("c", "prefix"), ("d", "standalone")],
+    )
+    check(
+        "a=1 $(b=2 $(c=3 $e) ls) $e; d=`e=4 $x` ls",
+        [("a", "standalone"), ("b", "prefix"), ("c", "standalone"), ("d", "prefix"),
+         ("e", "standalone")],
+    )
+    # A `declare -p` inside drops its own records from the walk's list; the prefixes
+    # around it are still found and swapped.
+    check(
+        "a=$(declare -p x=1) b=2 $e; c=3 $(declare -p y=2) $e",
+        [("a", "standalone"), ("b", "standalone"), ("c", "standalone")],
+    )
+    check(
+        "a=1 ls; declare -p b=1 c=$(d=2 $e) 'f=3'; g=4 $e",
+        [("a", "prefix"), ("d", "standalone"), ("g", "standalone")],
+    )
+    check("b=2 $e <(a=1 $e)", [("b", "standalone"), ("a", "standalone")])
+
+
 def test_refusals_never_quote_the_input(monkeypatch):
     secret = "s3cr3t\x1b"
     for command in (secret * 2000, "echo " + "$(echo " * 150 + secret + ")" * 150):

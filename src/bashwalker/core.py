@@ -2464,6 +2464,10 @@ def _descriptor(walker: Walker, node) -> str | None:
     token = walker.adjacent_token(node.start_byte)
     if token is None or not _is_descriptor_token(token[1]):
         return None
+    if token[0] > 0 and _escaped(walker.source, token[0] - 1):
+        # `\;0>&-`, `a\ 2>x`: an escaped metacharacter is no word boundary, so the digits
+        # end a word and the redirect is on its default descriptor (#84).
+        return None
     _target_taken_as_descriptor(walker, token[0])
     return token[1]
 
@@ -2507,6 +2511,12 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
             spans[-1][1] = t.end_byte
         else:
             spans.append([t.start_byte, t.end_byte])
+    if operator in (">&-", "<&-"):
+        # A close has no target: every word the grammar hangs under it is the command's
+        # (`0>&- y` passes `y`, #84).
+        operands, spans = spans, []
+    else:
+        operands = spans[1:]
     target = make_word(walker.span(*spans[0])) if spans else None
     if spans:
         a, b = spans[0]
@@ -2519,7 +2529,7 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
     # Words after the target are the command's, expanded before any redirect, so their
     # substitutions read the command's stdin (`: </x >/dev/null "$(bash)"` reads the
     # terminal or pipe, not /x).
-    operand_start = spans[1][0] if len(spans) > 1 else None
+    operand_start = operands[0][0] if operands else None
     inner = replace(ctx, role=None, command_stdin=None)
     word_ctx = replace(inner, stdin=ctx.command_stdin or UNKNOWN)
     for child in node.named_children:
@@ -2541,8 +2551,8 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
         start=node.start_byte,
         relative=readable and _is_relative_target(operator, target),
     )
-    if len(spans) > 1:
-        walker.operands[id(record)] = _redirect_operands(walker, spans[1:])
+    if operands:
+        walker.operands[id(record)] = _redirect_operands(walker, operands)
     walker.layer.redirects.append(record)
     return [record]
 

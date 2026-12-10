@@ -130,6 +130,9 @@ UNTRUSTED = {
     "[ x ] </dev/null y\rz": "redirect operand the parser split",
     "[ x ] </dev/null\r0>/dev/null": "redirect operand the parser split",
     # `[`'s arguments after a redirect are checked as `test`'s, as those inside (#82).
+    # `$$'` inside a regex's `${…}` is the PID and a plain quote; bash 5.3 rejects the
+    # unmatched quote (#82).
+    "[[ x =~ ${v:-$$'a\\'b'} ]]": "[[ ]] comparison side the walker cannot split",
     "[ x ] </dev/null $y": "arithmetic on a value",
     "[ x ] <<E $y\nh\nE": "arithmetic on a value",
     "[ x ] </dev/null -v \"a[$(id)]\"": "arithmetic on a value",

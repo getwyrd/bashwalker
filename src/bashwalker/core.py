@@ -1972,6 +1972,8 @@ def _regex_unproven(text: str) -> bool:
                 elif inner:
                     if text[i] == {"ansi": "'"}.get(inner, inner):
                         inner = ""
+                elif text[i] == "$" and text[i + 1 : i + 2] == "$":
+                    i += 1  # `$$`, the PID: the `'` after it is an ordinary quote
                 elif text[i] == "$" and text[i + 1 : i + 2] == "'":
                     inner, i = "ansi", i + 1  # `$'…'`: `\'` does not close it (#82)
                 elif text[i] in "'\"":

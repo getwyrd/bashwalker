@@ -1897,6 +1897,8 @@ def test_a_descriptor_inside_a_substitution_in_a_target_is_trusted():
         ("0>&- let x", "word after a redirect close"),
         # Joined to the close, the `0` is the next close's descriptor (bash closes fd 0).
         ("cat 3>&-0>&-", "word after a redirect close"),
+        # A carriage return the grammar skips before the next descriptor is a word to bash.
+        ("{ :; } 3>&1 \r 0</dev/null", "redirect operand the parser split"),
         # After an escaped metacharacter the digits end a word (`;0`, `a 2`) and the
         # redirect is on its default descriptor; main read them as the descriptor.
         ("cat \\;0>&-", "after an escaped metacharacter"),

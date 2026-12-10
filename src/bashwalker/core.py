@@ -2492,6 +2492,13 @@ def _redirect_operands(walker: Walker, spans) -> list[tuple[int, int]]:
             # `</x<CR>0>y`: bash reads `/x<CR>0` as one word, the grammar two.
             walker.note_untrusted("redirect operand the parser split where bash does not")
         if source[b : b + 1] in (b"<", b">") and _is_descriptor_token(walker.span(a, b)):
+            i = a - 1
+            while i >= 0 and source[i : i + 1] in (b" ", b"\t"):
+                i -= 1
+            if source[i : i + 1] == b"\r":
+                # `3>&1<CR> 0<x`: the grammar skipped a carriage return, which bash reads
+                # as a word, before this descriptor (#84).
+                walker.note_untrusted("redirect operand the parser split where bash does not")
             continue
         if not _metachar_or_edge(source, b):
             walker.note_untrusted("redirect operand the parser split where bash does not")

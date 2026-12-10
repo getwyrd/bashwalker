@@ -1324,6 +1324,9 @@ class Walker:
         # them under the redirect, bash passes them to the command. Keyed by the
         # redirect's id until the simple command that owns the redirect takes them.
         self.operands: dict[int, list[tuple[int, int]]] = {}
+        # Where each redirect target starts, so a later redirect's descriptor that is
+        # the same token is caught (`>& 2>f`, #82).
+        self.target_starts: set[int] = set()
         # Per invocation, in the same order: its command node's byte span and whether a
         # loop or function body around it may run it again after later commands.
         self.spans: list[tuple[int, int, bool]] = []
@@ -1732,6 +1735,13 @@ def _test_operands(
             leaves.append(n)
     leaves.sort(key=lambda n: n.start_byte)
     source = walker.source
+    close = node.children[-1] if node.children else None
+    if close is not None and close.type == "]]" and not _metachar_or_edge(
+        source, close.end_byte
+    ):
+        # `[[ -1 ]]#x`: bash reads `]]#x` as one word, so the test does not end there,
+        # where the grammar ends it and takes `#x` for a comment (#82).
+        walker.note_untrusted("[[ ]] test with a ]] that does not end a word")
     # bash's tokens: ("token", [node]) for an operator token, ("word", pieces) for a word.
     tokens: list[tuple[str, list[tree_sitter.Node]]] = []
     breaks: list[bool] = []  # whether a line break is before each token (and the `]]`)
@@ -1755,6 +1765,10 @@ def _test_operands(
         if (not gap and not is_token and tokens and tokens[-1][0] == "word"):
             tokens[-1][1].append(n)  # a piece of the word before (`"d"e`)
         else:
+            if not is_token and source[n.start_byte : n.start_byte + 1] == b"#":
+                # A `#` that starts a word starts a comment in bash (`[[ a == #x ]]`,
+                # `=~ #c`), which the grammar may take for an operand (#82).
+                walker.note_untrusted("[[ ]] comparison side the walker cannot split")
             tokens.append(("token" if is_token else "word", [n]))
             breaks.append(b"\n" in gap.replace(b"\\\n", b""))
         previous = n.end_byte
@@ -1779,6 +1793,11 @@ def _test_operands(
         if breaks[i] and after not in _PATTERN_OPERATORS + ("=~",):
             raise _TestSyntax  # left to `_test_words_split` for a comparison's right side
         roles[i] = role
+
+    if any(text(i) == "]]" for i in range(len(tokens))):
+        # bash ends the test at the first `]]` word, wherever it stands (`[[ ]] ]]` is an
+        # empty test, an error); the grammar may read it as an operand (#82).
+        walker.note_untrusted("[[ ]] test with a ]] that does not end a word")
 
     def kind(i: int) -> str | None:
         return tokens[i][1][0].type if i < len(tokens) and tokens[i][0] == "token" else None
@@ -1871,15 +1890,18 @@ def _test_words_split(
     stands between blanks (a newline or comment after the operator is an error in bash)
     and that no word-level node holds an unquoted character that ends a word there."""
     source = walker.source
-    starts = {n.id for _, n in sides}
+    operator_ends = {first.id: end for end, first in sides}
+    # Where the word each piece belongs to ends: pieces with no gap are one word (`"d"e`).
+    # One pass from the back, so a long test stays linear (Rule 5, #82).
+    word_ends = [0] * len(found)
+    for i in range(len(found) - 1, -1, -1):
+        n = found[i][0]
+        adjacent = i + 1 < len(found) and found[i + 1][0].start_byte == n.end_byte
+        word_ends[i] = word_ends[i + 1] if adjacent else n.end_byte
     for i, (n, role) in enumerate(found):
-        end = n.end_byte
-        for later, _ in found[i + 1 :]:  # pieces of the same word (`"d"e`)
-            if later.start_byte != end:
-                break
-            end = later.end_byte
-        if n.id in starts:
-            operator_end = next(o for o, first in sides if first.id == n.id)
+        end = word_ends[i]
+        if n.id in operator_ends:
+            operator_end = operator_ends[n.id]
             if not re.fullmatch(rb"[ \t]+", source[operator_end : n.start_byte]):
                 return False
             if source[end : end + 1] not in (b" ", b"\t", b"\n"):
@@ -1938,8 +1960,12 @@ def _regex_unproven(text: str) -> bool:
                 if text[i] == "\\" and inner != "'":
                     i += 1
                 elif inner:
-                    if text[i] == inner:
+                    if text[i] == {"ansi": "'"}.get(inner, inner):
                         inner = ""
+                elif text[i] == "$" and text[i + 1 : i + 2] == "$":
+                    i += 1  # `$$`, the PID: the `'` after it is an ordinary quote
+                elif text[i] == "$" and text[i + 1 : i + 2] == "'":
+                    inner, i = "ansi", i + 1  # `$'…'`: `\'` does not close it (#82)
                 elif text[i] in "'\"":
                     inner = text[i]  # a quoted brace does not count (`${v:-"{"}`)
                 elif text[i] == "$" and text[i + 1 : i + 2] == "{":
@@ -2403,18 +2429,42 @@ def _is_descriptor_token(text: str) -> bool:
     (``{fd}>x``, ``{a[0]}>&-``). Anything else is an ordinary word, as in bash:
     ``echo secret>out`` keeps ``secret``, ``rm ١>x`` keeps ``١`` (not an ASCII digit) and
     ``rm {a,b}>x`` keeps ``{a,b}`` (brace expansion), all as arguments."""
-    return bool(_NUMBER_DESCRIPTOR.fullmatch(text) or _NAMED_DESCRIPTOR.fullmatch(text))
+    if _NUMBER_DESCRIPTOR.fullmatch(text):
+        # bash 5.3 reads a number past INT_MAX as a word (`echo y 2147483648>&2` prints
+        # `y 2147483648`), #82.
+        # Compared as digits: `int()` refuses a string of more than 4,300 digits, which
+        # fits in the input cap.
+        digits = text.lstrip("0") or "0"
+        return len(digits) < 10 or (len(digits) == 10 and digits <= "2147483647")
+    return bool(_NAMED_DESCRIPTOR.fullmatch(text))
+
+
+def _target_taken_as_descriptor(walker: Walker, start: int) -> None:
+    """A descriptor that is also the target of the redirect before it is that target:
+    in `>&2>f` and `>& 2>f` bash reads `>&2` then `>f`, so the last one is stdout's,
+    where the grammar reads `2` as this redirect's descriptor (#82). The two are the same
+    token, so they start at the same byte; a descriptor inside a substitution in a
+    target (`>"$(echo 2>x)"`) does not."""
+    if start in walker.target_starts:
+        walker.note_untrusted("redirect descriptor that is the target of the one before")
 
 
 def _descriptor(walker: Walker, node) -> str | None:
     child = node.child_by_field_name("descriptor")
     if child is not None:
-        return walker.text(child)
+        text = walker.text(child)
+        _target_taken_as_descriptor(walker, child.start_byte)
+        if not _is_descriptor_token(text):
+            # `echo y 2147483648>&2`: bash reads a number past INT_MAX as a word, which the
+            # grammar takes for a descriptor (#82).
+            walker.note_untrusted("redirect descriptor bash reads as a word")
+        return text
     if _operator(node) in NO_DESCRIPTOR_OPERATORS:
         return None
     token = walker.adjacent_token(node.start_byte)
     if token is None or not _is_descriptor_token(token[1]):
         return None
+    _target_taken_as_descriptor(walker, token[0])
     return token[1]
 
 
@@ -2423,6 +2473,24 @@ def _operator(node) -> str:
         if not child.is_named and child.type in REDIRECT_OPERATORS:
             return child.type
     return ""
+
+
+def _redirect_operands(walker: Walker, spans) -> list[tuple[int, int]]:
+    """The command words among ``spans``, the words the grammar hangs under a redirect
+    after its target or here-doc delimiter. A word written right before a redirect
+    operator is that redirect's descriptor, not a word (`y 0</dev/null`, #82). A word
+    bash does not end where the grammar does (`y<CR>z`) makes the tree untrusted."""
+    source, words = walker.source, []
+    for a, b in spans:
+        if not _metachar_or_edge(source, a - 1):
+            # `</x<CR>0>y`: bash reads `/x<CR>0` as one word, the grammar two.
+            walker.note_untrusted("redirect operand the parser split where bash does not")
+        if source[b : b + 1] in (b"<", b">") and _is_descriptor_token(walker.span(a, b)):
+            continue
+        if not _metachar_or_edge(source, b):
+            walker.note_untrusted("redirect operand the parser split where bash does not")
+        words.append((a, b))
+    return words
 
 
 def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]:
@@ -2440,6 +2508,13 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
         else:
             spans.append([t.start_byte, t.end_byte])
     target = make_word(walker.span(*spans[0])) if spans else None
+    if spans:
+        a, b = spans[0]
+        if operator not in (">&-", "<&-"):  # a close has no target (`3>&- 0<x`)
+            walker.target_starts.add(a)
+        if not _metachar_or_edge(walker.source, b):
+            # `</x<CR> y`: the carriage return is part of bash's filename (#82).
+            walker.note_untrusted("redirect target the parser ends where bash does not")
     readable = not missing
     # Words after the target are the command's, expanded before any redirect, so their
     # substitutions read the command's stdin (`: </x >/dev/null "$(bash)"` reads the
@@ -2467,7 +2542,7 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
         relative=readable and _is_relative_target(operator, target),
     )
     if len(spans) > 1:
-        walker.operands[id(record)] = [(a, b) for a, b in spans[1:]]
+        walker.operands[id(record)] = _redirect_operands(walker, spans[1:])
     walker.layer.redirects.append(record)
     return [record]
 
@@ -2554,7 +2629,7 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
                    for a, b in arguments):
             # `<<E a<CR>b`: one word to bash, two pieces in the tree.
             walker.note_untrusted("here-doc argument the parser split where bash does not")
-        walker.operands[id(record)] = [(a, b) for a, b in arguments]
+        walker.operands[id(record)] = _redirect_operands(walker, arguments)
     walker.layer.redirects.append(record)
     return [record, *nested]
 
@@ -2698,6 +2773,14 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
         # `enable -n command` makes a later `command x` run a `command` program from PATH,
         # like `hash -p`.
         walker.note_untrusted("enable with a builtin name, which changes what a command name runs")
+    if any(
+        i.kind == "command" and not i.assignments and i.words and i.words[0].source == "]]"
+        and i.time_reserved  # after a leading redirect (`</x ]]`) it is a command name
+        for i in layer.invocations
+    ):
+        # bash reads an unquoted `]]` in command position as the reserved word, so
+        # `true && ]]` is a syntax error; the grammar takes it for a command name (#82).
+        walker.note_untrusted("]] as a command name, a reserved word in bash")
     if any(_may_set_nocasematch(i) for i in layer.invocations):
         # With nocasematch a pattern matches its text in any case (`[[ A == "a" ]]`). It
         # changes no other fact, so the tree stays trusted (ADR-0010 covers reading).

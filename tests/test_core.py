@@ -116,6 +116,29 @@ UNTRUSTED = {
     "[[ a ==\n a ]]": "[[ ]] comparison side the walker cannot split",
     "[[ a == # c\n a ]]": "[[ ]] comparison side the walker cannot split",
     "[[ a =~\n a ]]": "[[ ]] comparison side the walker cannot split",
+    # bash 5.3 reads `]]#x` as one word (`#` starts a comment only at a word's start), so
+    # the test has no end; and `#x` where an operand belongs is a comment (#82).
+    "[[ -1 ]]#x": "]] that does not end a word",
+    "[[ x == y ]]#c": "]] that does not end a word",
+    "[[ -1 =~ #comment\n]]": "[[ ]] comparison side the walker cannot split",
+    "[[ ]] ]]": "]] that does not end a word",
+    "[[ x || ]] ]]": "]] that does not end a word",
+    "true && ]]": "]] as a command name",
+    "]] x": "]] as a command name",
+    # A word after a redirect target that bash does not split where the grammar does.
+    "cat </dev/null y\rz": "redirect operand the parser split",
+    # `$$'` inside a regex's `${…}` is the PID and a plain quote; bash 5.3 rejects the
+    # unmatched quote (#82).
+    "[[ x =~ ${v:-$$'a\\'b'} ]]": "[[ ]] comparison side the walker cannot split",
+    # `>&2>f`: the `2` is the target of `>&`, so the last redirect is stdout's (#82).
+    "cat >&2>/dev/null": "target of the one before",
+    "cat 2>&2>/dev/null": "target of the one before",
+    "cat >& 2>/dev/null": "target of the one before",
+    # A carriage return after a target is part of bash's filename (#82).
+    "cat </dev/null\r y": "redirect target the parser ends",
+    # bash 5.3 reads a number past INT_MAX as a word: `echo y 2147483648>&2` prints it.
+    "echo y 2147483648>&2": "redirect descriptor bash reads as a word",
+    "[[ a == #x ]]": "syntax error",  # the grammar fails here itself
     "declare -a 'x[b[0]+$(touch m)0]=1'": "subscript with a substitution",
     "a['$(touch m)0']=1": "subscript with a substitution",
     "v='x'; printf '%s' \"${v@P}\"": "@P",
@@ -859,6 +882,16 @@ def construct_words(command: str) -> list[tuple[str, str, bool]]:
 
 # Words outside simple commands, each with its role (#58); checked against bash 5.3.
 CONSTRUCT_WORDS = {
+    # `$'…'` inside a regex's `${…}`: its `\'` does not close it (#82; bash 5.3 matches
+    # `[[ "it's" =~ ${v:-$'it\'s'} ]]`).
+    "[[ x =~ ${v:-$'it\\'s'} ]]": [("test_operand", "x", True),
+                                   ("test_regex", "${v:-it's}", False)],
+    # A `#` inside a word is no comment, and `]]` may be followed by any metacharacter.
+    "[[ a#b == a# ]]": [("test_operand", "a#b", True), ("test_pattern", "a#", True)],
+    "[[ a ]];b": [("test_operand", "a", True)],
+    "[[ a ]]&&b": [("test_operand", "a", True)],
+    "[[ a ]]|cat": [("test_operand", "a", True)],
+    "[[ a ]] # c": [("test_operand", "a", True)],
     "for f in a \"b\"c; do :; done": [("for_word", "a", True), ("for_word", "bc", True)],
     "select f in a b; do :; done": [("for_word", "a", True), ("for_word", "b", True)],
     "for f; do :; done": [],
@@ -1791,3 +1824,61 @@ def test_literal_heredoc_feed_is_what_bash_sends(line):
     )
     assert run.returncode == 0, run.stderr
     assert run.stdout.decode() == HEREDOC_FEEDS[line]
+
+
+@pytest.mark.parametrize(
+    ("command", "words"),
+    [
+        # A word written right before a redirect operator is its descriptor, not an
+        # argument (#82; bash 5.3 runs `cat y` for the first).
+        ("cat </dev/null y 0</dev/null", ["cat", "y"]),
+        ("cat <a b {fd}>/dev/null c", ["cat", "b", "c"]),
+        ("cat <a 1x>/dev/null", ["cat", "1x"]),  # not a descriptor: an argument
+        ("cat <a b 2147483647>/dev/null", ["cat", "b"]),  # INT_MAX is still one
+        # After a leading redirect or an assignment, `]]` is an ordinary command name.
+        ("< /dev/null ]]", ["]]"]),
+        ("x=1 ]]", ["]]"]),
+    ],
+)
+def test_redirect_operands_leave_out_descriptors(command, words):
+    walked = bashwalker.walk(command)
+    assert walked.untrusted == (), (command, walked.untrusted)
+    (invocation,) = walked.invocations
+    assert [w.text for w in invocation.words] == words
+
+
+def test_a_long_numeric_descriptor_is_read_without_converting_it():
+    # A run of digits longer than Python's int() limit (4,300 digits), within the input
+    # cap, gives a walk, not a ValueError (#82). Leading zeros keep the value 1, a
+    # descriptor (the grammar reports a syntax error on it, so the tree is untrusted).
+    walked = bashwalker.walk("echo x " + "0" * 4400 + "1>/dev/null")
+    assert [w.text for w in walked.invocations[0].words] == ["echo", "x"]
+    assert bashwalker.walk("echo x " + "9" * 4400 + ">/dev/null").untrusted
+
+
+@pytest.mark.parametrize("command", [
+    "[ x ] <<E y\nhi\nE", "[ x ] </dev/null y", "[ x ] </dev/null $y",
+    "[ x ] </dev/null 0>&- y", "[ x ] </dev/null y\rz", "[ x ] </dev/null y 2>&2>/dev/null",
+    "[ x ] </dev/null \udcff",
+])
+def test_words_after_a_redirect_on_a_bracket_test_stay_untrusted(command):
+    # bash 5.3 passes them to `[`, but the walker does not take them: the tree stays
+    # untrusted, as on main (#82 tried recovering them; each form bash reads differently
+    # needed its own check, so it is left to a later change).
+    found = bashwalker.walk(command).untrusted
+    assert found, command
+
+
+def test_a_descriptor_after_and_and_is_not_a_target():
+    # `&&` is no redirect: its `&` does not make the `2` a target (#82).
+    walked = bashwalker.walk("true &&2>/dev/null true")
+    assert walked.untrusted == ()
+    assert [r.descriptor for r in walked.invocations[1].redirects] == ["2"]
+
+
+def test_a_descriptor_inside_a_substitution_in_a_target_is_trusted():
+    # The `2` is the inner command's descriptor, not the outer target's (#82).
+    walked = bashwalker.walk('echo >"$(echo 2>/dev/null; echo name)"')
+    assert walked.untrusted == ()
+    # A close has no target, so the `0` after it is the next redirect's descriptor.
+    assert bashwalker.walk(": 3>&- 0</dev/null").untrusted == ()

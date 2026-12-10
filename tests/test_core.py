@@ -1923,6 +1923,7 @@ def test_a_close_with_two_words_after_it_stays_untrusted():
 
 
 @pytest.mark.parametrize("command", [
+    "printf '%s' 3>/dev/null a\\  0</dev/null",  # the escaped space ends `a `, parsed
     "cat 2>&-", "exec 3>&-", "cat 0<&- <x", "{ :; } 3>&- 0</dev/null", "echo x>&2",
     "cat a\\\\ 2>x", 'cat "x"2>/dev/null',
 ])

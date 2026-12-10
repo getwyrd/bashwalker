@@ -26,7 +26,10 @@ is enough to make the whole tree untrusted. The reasons come from two places:
 - `untrusted_features()` checks the parse itself: `ERROR` and `MISSING` nodes, extglob,
   backslash-newline, unusual here-docs (also a body the grammar places elsewhere than
   bash: after `|` or `&&` and a line break, or ended on a line that is not exactly the
-  delimiter), backtick forms the grammar merges, words read across
+  delimiter; bash starts the body after the newline that ends the operator's command
+  line, which is not one inside a word or a substitution on that line, nor an escaped
+  one: `: <<E "a⏎b"` reads it after `b"`, #74), backtick forms the grammar merges, a
+  `!` after a pipe (`a | ! b`, a bash syntax error), words read across
   whitespace, and the other parser-level forms in §14.5.
 - `walk()` adds the reasons that need the whole walk: arithmetic (below), a variable bash
   runs as code (`PS4`, `PROMPT_COMMAND`, …), an option that changes how bash reads the
@@ -37,10 +40,14 @@ is enough to make the whole tree untrusted. The reasons come from two places:
   to take them, and the forms the walker meets while
   visiting (a declaration or `unset` operand with a subscript, a construct word the
   grammar splits where bash does not, such as `a\|b)` or a carriage return, a
-  `[[ … ]]` comparison with no word right after its operator, and a `[[ … ]]` word the
+  `[[ … ]]` comparison with no word right after its operator, a `[[ … ]]` test bash
+  rejects as the walker reads its words (`[[ -a -a -a ]]`, `[[ -q x ]]`, a line break
+  inside a term, #74), and a `[[ … ]]` word the
   walker cannot prove bash splits the same way: a comparison side not between blanks
-  (`"b"|c`, a newline or comment after the operator) or a word holding an unquoted
-  blank or operator character; in a regex only a blank, `;` or `&` counts).
+  (`"b"|c`, a newline or comment after the operator), a token the grammar reads where
+  bash does not end a word, or a word holding an unquoted blank or operator character; in
+  a regex only a blank, `;`, `&`, or a `<` or `>` outside its parentheses and `${…}` counts, and
+  parentheses bash does not pair make it unproven too).
 
 So `untrusted_features()` alone is not a full trust verdict (§3.2).
 
@@ -144,7 +151,11 @@ nocasematch changes no other fact, so the tree stays trusted (ADR-0010 is about 
 that change how bash reads the line). A `test_regex` is never literal: a regex matches
 anywhere in the string. The right side of a comparison is the word right after its
 operator, as bash reads it, not what the grammar nests under the operator (it may hang a
-following `&&` or `||` there). A glob character also makes a `case_word` or `test_operand` not
+following `&&` or `||` there). Whether a `[[ … ]]` word is an operator or an operand is
+decided by its position, as bash's `[[` parser decides it, not by the grammar's node type:
+a unary operator only where a term starts, a binary one only right after a term's first
+word (`[[ -foo -nt bar ]]` compares the files `-foo` and `bar`; `[[ -nt ]]` tests the
+word `-nt`, #74). A glob character also makes a `case_word` or `test_operand` not
 literal, though bash does no pathname expansion there; that is the worst case. A
 `heredoc_body` is literal by the same forms as a literal here-doc feed: a quoted
 delimiter, or an unquoted one with no `$`, backtick or `\` in the body, with `<<`. Its

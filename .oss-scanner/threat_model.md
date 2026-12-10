@@ -66,7 +66,8 @@ PR number from the payload and posts a fixed comment. A change that adds an
   as an `Invocation` (also inside substitutions, functions and here-doc command lines, and
   a `[ … ]` test as the command `[`); a
   word marked `literal` is one bash does not expand, also in `Walk.construct_words` (the
-  words of `for` lists, `case`, `[[ … ]]`, array assignments and here-doc bodies), where a
+  words of `for` lists, `case`, `[[ … ]]`, array assignments and here-doc bodies; every
+  word bash reads as a `[[ … ]]` operand is there, whatever the grammar labels it, #74), where a
   pattern word is literal only when it matches its own text (never under a possible
   `nocasematch`) and a regex word never is; a literal word part (`Word.parts`) is text
   bash puts in the word as written, never a variable name, a substitution's command text

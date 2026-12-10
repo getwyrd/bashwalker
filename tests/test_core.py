@@ -68,14 +68,49 @@ UNTRUSTED = {
     "cat <<E &&\nabc\nE\ntrue": "here-doc body the parser did not place",
     "cat <<E\nhi\nE \nE": "here-doc delimiter line",
     "cat <<E\nhi\n E\nE": "here-doc delimiter line",
+    # bash reads a carriage return as body text, which the grammar's body node skips like
+    # a blank; the feed is built from that node, so it would lose the CR (#74).
+    "cat <<E\n\rhello\nE": "here-doc body the parser did not place",
+    "cat <<E\n\rE\nE": "here-doc body the parser did not place",  # bash: `\rE` is a body line
+    # Inside a substitution too: the newlines that end the command line are the ones
+    # after the operator, not the substitution's own (#74).
+    "x=$(cat <<E |\nabc\nE\nwc -c\n)": "here-doc body the parser did not place",
+    # A test token's role is where bash reads it (#74; bash 5.3 rejects each of these):
+    # a unary operator takes the next word whatever it is, and a word in operator position
+    # that bash does not know as one is a syntax error.
+    "[[ -a -a -a ]]": "[[ ]] test bash does not parse",
+    "[[ -a -nt -b ]]": "[[ ]] test bash does not parse",
+    "[[ -f x -nt y ]]": "[[ ]] test bash does not parse",
+    "[[ -q x ]]": "[[ ]] test bash does not parse",
+    "[[ a -a b ]]": "[[ ]] test bash does not parse",
+    "[[ -f == x ]]": "[[ ]] test bash does not parse",
+    "[[ -x == -y ]]": "[[ ]] test bash does not parse",  # `-x` takes `==` as its file
+    # bash skips a line break only before or after a whole term.
+    "[[ -n\nx ]]": "[[ ]] test bash does not parse",
+    "[[ a\n-nt b ]]": "[[ ]] test bash does not parse",
+    "[[ x =~ a<b ]]": "[[ ]] comparison side the walker cannot split",
+    "[[ == =~ < ]]": "[[ ]] comparison side the walker cannot split",
+    "[[ x =~ (a)<b ]]": "[[ ]] comparison side the walker cannot split",
+    "[[ x =~ \\(< ]]": "[[ ]] comparison side the walker cannot split",
+    "[[ x =~ '('<) ]]": "[[ ]] comparison side the walker cannot split",
+    "[[ x =~ a(('(' ]]": "[[ ]] comparison side the walker cannot split",  # bash: no `)`
+    "[[ x =~ $${v:-<} ]]": "[[ ]] comparison side the walker cannot split",  # `$$`, then `<`
+    "[[ x =~ $[ ]]": "[[ ]] comparison side the walker cannot split",
+    # bash 5.3 runs `id` and evaluates `foo` and `X` as arithmetic (#74, Codex round 6).
+    "[[ x =~ (`id`) ]]": "[[ ]] comparison side the walker cannot split",
+    "[[ x =~ ${v:-`id`} ]]": "[[ ]] comparison side the walker cannot split",
+    "[[ -foo -eq +X ]]": "arithmetic on a value",
+    "printf '[%s]' <<E a\rb\nhello\nE": "here-doc argument the parser split",
+    "cat | ! :": "`!` after a pipe",  # bash 5.3: syntax error near `!`
+    "cat <<E | ! : \"a\nb\"\nhello\nE": "`!` after a pipe",
     # Construct words the grammar splits where bash does not (#58; bash 5.3 reads one word).
     "case 'a|b' in a\\|b) :;; esac": "construct word the parser split",
-    "[[ x == a\\|b ]]": "construct word the parser split",
+    "[[ x == a\\|b ]]": "[[ ]] test the walker cannot split into words",
     "for f in x\ry; do :; done": "construct word the parser split",
     "[[ a == ( b ) ]]": "[[ ]] comparison with no word on its right",
     # The right side of a comparison must be one bash word between blanks (bash 5.3:
     # `"b"|c` is one regex, `b&&c` is `b`, `&&`, `c`; a newline there is an error).
-    "[[ c =~ \"b\"|c ]]": "[[ ]] comparison side the walker cannot split",
+    "[[ c =~ \"b\"|c ]]": "[[ ]] test the walker cannot split into words",
     "[[ b = b&&c ]]": "[[ ]] comparison side the walker cannot split",
     "[[ b = b||c ]]": "[[ ]] comparison side the walker cannot split",
     "[[ a ==\n a ]]": "[[ ]] comparison side the walker cannot split",
@@ -884,6 +919,34 @@ CONSTRUCT_WORDS = {
         ("test_operand", "y", True),
     ],
     "[[ x == y\n]]": [("test_operand", "x", True), ("test_pattern", "y", True)],
+    # A word that looks like an operator is an operand where bash reads one (#74; bash 5.3
+    # compares the files `-foo` and `bar`; `[[ -nt ]]` is `[[ -n -nt ]]`).
+    "[[ -foo -nt bar ]]": [("test_operand", "-foo", True), ("test_operand", "bar", True)],
+    "[[ -foo ]]": [("test_operand", "-foo", True)],
+    "[[ -nt ]]": [("test_operand", "-nt", True)],
+    "[[ -f -nt ]]": [("test_operand", "-nt", True)],
+    "[[ -a -a ]]": [("test_operand", "-a", True)],
+    "[[ a -nt -b ]]": [("test_operand", "a", True), ("test_operand", "-b", True)],
+    "[[ -foo == -y ]]": [("test_operand", "-foo", True), ("test_pattern", "-y", True)],
+    "[[ - -nt x ]]": [("test_operand", "-", True), ("test_operand", "x", True)],
+    "[[ + -nt x ]]": [("test_operand", "+", True), ("test_operand", "x", True)],
+    "[[ -- -nt x ]]": [("test_operand", "--", True), ("test_operand", "x", True)],
+    "[[ x =~ ($'a\\'b') ]]": [("test_operand", "x", True), ("test_regex", "(a'b)", False)],
+    "[[ x =~ ($'a$b'c) ]]": [("test_operand", "x", True), ("test_regex", "(a$bc)", False)],
+    "[[ x =~ ${v:-<} ]]": [("test_operand", "x", True), ("test_regex", "${v:-<}", False)],
+    "[[ x =~ ${v:-\"{\"} ]]": [("test_operand", "x", True), ("test_regex", "${v:-{}", False)],
+    "[[ x =~ ${v:-[{]} ]]": [("test_operand", "x", True), ("test_regex", "${v:-[{]}", False)],
+    "[[ -- == -- ]]": [("test_operand", "--", True), ("test_pattern", "--", True)],
+    "[[ x =~ (${v}<) ]]": [("test_operand", "x", True), ("test_regex", "(${v}<)", False)],
+    "[[ x =~ (<a>) ]]": [("test_operand", "x", True), ("test_regex", "(<a>)", False)],
+    "[[ x =~ ((<)|b) ]]": [("test_operand", "x", True), ("test_regex", "((<)|b)", False)],
+    "[[ -f x ]]": [("test_operand", "x", True)],
+    "[[ ! -e x ]]": [("test_operand", "x", True)],
+    "[[ ! ! x ]]": [("test_operand", "x", True)],
+    "[[ ( -f x ) ]]": [("test_operand", "x", True)],
+    "[[ -n \"a\" && -z b ]]": [("test_operand", "a", True), ("test_operand", "b", True)],
+    "[[ -f x || -d -y ]]": [("test_operand", "x", True), ("test_operand", "-y", True)],
+    "[[ -n x &&\n -n y\n]]": [("test_operand", "x", True), ("test_operand", "y", True)],
     "a=(x \"y\"z) b+=(w)": [
         ("array_element", "x", True),
         ("array_element", "yz", True),
@@ -898,6 +961,14 @@ CONSTRUCT_WORDS = {
     "cat <<'E'\n\n  a\n\nE": [("heredoc_body", "\n  a\n\n", True)],
     "cat <<E | wc\n\n\nE": [("heredoc_body", "\n\n", True)],
     "cat <<E\nE": [("heredoc_body", "", True)],
+    # bash reads the body after the newline that ends the command line, not after a
+    # newline inside one of its words (#74; bash 5.3).
+    ": <<E \"a\nb\"\nhello\nE": [("heredoc_body", "hello\n", True)],
+    ": <<E \"a\nb\"\nb\"\nE": [("heredoc_body", "b\"\n", True)],
+    ": <<E 'a\nb' z\nhello\nE": [("heredoc_body", "hello\n", True)],
+    ": <<E $'a\nb'\nhello\nE": [("heredoc_body", "hello\n", True)],
+    ": <<E # \"x\nhello\nE": [("heredoc_body", "hello\n", True)],
+    ": <<E\n\"a\nb\"\nE": [("heredoc_body", "\"a\nb\"\n", True)],
 }
 
 
@@ -906,6 +977,61 @@ def test_construct_words_are_published_with_their_role(command):
     walked = bashwalker.walk(command)
     assert walked.untrusted == (), command
     assert construct_words(command) == CONSTRUCT_WORDS[command]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ": <<E $(echo\nx) y\nhello\nE",
+        ": <<E <(echo\nx)\nhello\nE",
+        ": <<E `echo\nx`\nhello\nE",
+        ": <<E $((1+\n2))\nhello\nE",
+        "x=$(: <<E \"a\nb\"\nhello\nE\n)",
+    ],
+)
+def test_heredoc_body_starts_after_the_line_its_operator_is_on(command):
+    # bash 5.3 feeds `hello\n`: a newline inside a word or a substitution does not end
+    # the command line (#74).
+    walked = bashwalker.walk(command)
+    assert walked.untrusted == (), command
+    bodies = [c.word.text for c in walked.construct_words if c.role == "heredoc_body"]
+    assert bodies[0] == "hello\n", (command, bodies)
+    feeds = [r.feed for r in walked.redirects if r.kind == "heredoc_redirect"]
+    assert feeds[0].kind == "unknown" or feeds[0].value == "hello\n", (command, feeds)
+
+
+@pytest.mark.parametrize(
+    ("command", "words", "stdin"),
+    [
+        # bash 5.3 runs `printf '[%s]' 'a<newline>b'` and `cat x y`: the words after the
+        # delimiter are the command's, which the grammar hangs under the here-doc (#74).
+        ('printf "[%s]" <<E "a\nb"\nhello\nE', ["printf", "[%s]", "a\nb"], "hello\n"),
+        ("cat <<E x y\nhello\nE", ["cat", "x", "y"], "hello\n"),
+        ("cat <<E x\"y\"z\nhello\nE", ["cat", "xyz"], "hello\n"),
+        ("cat >f <<E x\nhi\nE", ["cat", "x"], "hi\n"),
+        # The feed keeps the body's leading blanks (bash sends `  hello\n`).
+        ('cat <<E | tr "a\nb" z\n  hello\nE', ["cat"], "  hello\n"),
+    ],
+)
+def test_words_after_a_heredoc_delimiter_stay_the_commands(command, words, stdin):
+    walked = bashwalker.walk(command)
+    assert walked.untrusted == (), command
+    (invocation,) = [i for i in walked.invocations if i.words[0].text == words[0]]
+    assert [w.text for w in invocation.words] == words
+    assert invocation.stdin == bashwalker.Stdin("literal", stdin)
+
+
+def test_words_after_a_heredoc_delimiter_with_no_command_are_untrusted():
+    # bash 5.3: `{ cat; } <<E x` is a syntax error.
+    found = bashwalker.walk("{ cat; } <<E x\nhi\nE").untrusted
+    assert any("no command to take them" in f for f in found), found
+
+
+def test_heredoc_body_after_a_comment_ending_in_a_backslash():
+    # bash 5.3 feeds `\n`: a backslash in a comment escapes nothing, so the line ends at the
+    # newline after it. The tree is untrusted for the backslash-newline either way.
+    found = bashwalker.walk(": <<E # x\\\n\nE").construct_words
+    assert [c.word.text for c in found if c.role == "heredoc_body"] == ["\n"]
 
 
 def test_construct_words_from_the_issue_are_literal():

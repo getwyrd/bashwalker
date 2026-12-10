@@ -1081,13 +1081,51 @@ def _quoted_heredoc(body: tree_sitter.Node) -> bool:
 _IDENTIFIER = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*")
 
 
+# Nodes a newline inside does not end the command line in: bash reads a quoted word or a
+# substitution whole, and reads a here-doc body only at the next newline token (#74).
+_ONE_LINE_KINDS = frozenset((
+    "word", "string", "raw_string", "ansi_c_string", "translated_string", "concatenation",
+    "simple_expansion", "expansion", "command_substitution", "process_substitution",
+    "arithmetic_expansion",
+))
+
+
+def _in_comment(root: tree_sitter.Node, i: int) -> bool:
+    """Whether byte ``i`` is in a comment (a backslash ending one escapes nothing)."""
+    node = root.descendant_for_byte_range(i, i + 1)
+    while node is not None:
+        if node.type == "comment":
+            return True
+        node = node.parent
+    return False
+
+
 def _heredoc_start(redirect: tree_sitter.Node, source: bytes) -> int | None:
-    """Where bash starts reading a here-doc's body: on the line after the operator's
-    line, after its first newline (a here-doc before `|` or `&&` and a line break too)."""
+    """Where bash starts reading a here-doc's body: after the newline that ends the
+    operator's command line (a here-doc before `|` or `&&` and a line break too). A
+    newline inside a word or a substitution on that line (`: <<E "a⏎b"`), or escaped,
+    does not end it."""
+    root = redirect
+    while root.parent is not None:
+        root = root.parent
     for child in redirect.children:
         if child.type == "heredoc_start":
             newline = source.find(b"\n", child.end_byte)
-            return None if newline < 0 else newline + 1
+            while newline >= 0:
+                inside = root.descendant_for_byte_range(newline, newline + 1)
+                word = None
+                while inside is not None:
+                    if (inside.type in _ONE_LINE_KINDS and inside.start_byte < newline
+                            and inside.start_byte >= child.end_byte):
+                        word = inside  # the outermost one after the operator
+                    inside = inside.parent
+                if word is not None:
+                    newline = source.find(b"\n", max(word.end_byte, newline + 1))
+                elif _escaped(source, newline) and not _in_comment(root, newline - 1):
+                    newline = source.find(b"\n", newline + 1)
+                else:
+                    return newline + 1
+            return None
     return None
 
 
@@ -1153,6 +1191,10 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
             note("backtick in an unquoted here-doc body")
         if not node.is_named and node.type == "<<-":
             note("here-doc with <<-")
+        if (node.type == "negated_command" and node.parent is not None
+                and node.parent.type == "pipeline" and node.prev_sibling is not None):
+            # bash takes `!` only where a pipeline starts: `a | ! b` is a syntax error.
+            note("`!` after a pipe")
         if node.type == "word" and re.search(rb"(?<!\\)[ \t\n]", node.text):
             # An unquoted word cannot hold unescaped whitespace: the grammar read two
             # words as one (`inside [ ]` gives the single word "[ ]").
@@ -1644,53 +1686,169 @@ def _publish(walker: Walker, pieces: list[tuple[tree_sitter.Node, str]]) -> None
         walker.layer.construct_words.append(ConstructWord(role=role, word=word))
 
 
+# What bash reads as an operator in `[[ … ]]`, by its text (bash 5.3's `test_unop`,
+# `test_binop` and `=~`). A word is one only where bash's grammar expects an operator:
+# `-foo` and `-nt` are operands in `[[ -nt ]]` and `[[ -foo -nt bar ]]` (#74).
+_TEST_UNARY = frozenset("-" + c for c in "abcdefghknoprstuvwxzGLNORS")
+_TEST_BINARY = frozenset(("-nt", "-ot", "-ef", "-eq", "-ne", "-lt", "-le", "-gt", "-ge",
+                          "==", "=", "!=", "=~"))
+# The tokens bash ends a word at in `[[ … ]]`; any other leaf is (a piece of) a word.
+_TEST_TOKENS = ("(", ")", "&&", "||", "<", ">")
+# The anonymous leaves the grammar gives that bash reads as words (`!`, the operators, and
+# the `-`, `+`, `~`, `--` and `++` of `[[ - -nt x ]]`, which the grammar takes for prefix
+# operators).
+_TEST_WORD_LEAVES = ("!", "==", "=", "!=", "=~", "-", "+", "~", "--", "++")
+
+
+class _TestSyntax(Exception):
+    """A `[[ … ]]` test bash rejects, as the walker reads its words."""
+
+
 def _test_operands(
     walker: Walker, node: tree_sitter.Node
 ) -> list[tuple[tree_sitter.Node, str]]:
     """The operand nodes of a `[[ … ]]` test, each with its role. Operators are not
     words; a node the walker does not look through is one operand.
 
-    The roles follow bash's reading, not the tree's nesting: a comparison binds tighter
-    than `&&` and `||`, so its right side is the word right after `==`, `=`, `!=` or
-    `=~`, wherever the grammar hangs it (`[[ a =~ b || c ]]` nests the `||` under the
-    `=~`). A comparison with no word right after it is a syntax error in bash
-    (`[[ a == ( b ) ]]`), so the tree is untrusted."""
+    The tree's nesting and its node types are not trusted for roles: the grammar labels
+    `-foo` an operator in `[[ -foo -nt bar ]]`, where bash compares the files `-foo` and
+    `bar` (#74). The leaves are read in source order and joined into bash's words, and
+    each word is classed as bash's `[[` parser classes it, by its position: a unary
+    operator only where a term starts, a binary one only right after a term's first
+    word. A comparison binds tighter than `&&` and `||`, so its right side is the word
+    right after `==`, `=`, `!=` or `=~`, wherever the grammar hangs it. A test bash
+    rejects (`[[ -a -a -a ]]`, a line break inside a term) is untrusted."""
     leaves: list[tree_sitter.Node] = []  # operand nodes and operator tokens
     stack = list(node.children)  # iterative
     while stack:
         n = stack.pop()
-        if n.type in _TEST_EXPRESSIONS:
-            stack.extend(n.children)
-        elif n.type not in ("[[", "]]"):
-            leaves.append(n)
-    leaves.sort(key=lambda n: n.start_byte)
-    found: list[tuple[tree_sitter.Node, str]] = []
-    after: str | None = None  # the comparison operator right before, if any
-    sides: list[tuple[int, tree_sitter.Node]] = []  # (operator end, first piece)
-    operator_end = 0
-    for n in leaves:
-        if n.type == "comment":
+        if n.type in _TEST_EXPRESSIONS or n.type == "postfix_expression":
+            stack.extend(n.children)  # `== --` in `[[ -- == -- ]]` is a postfix one
+        elif n.type == "comment":
             # `[[ a == # c` then a line break: bash finds no word after `==`. A comment
             # anywhere in a test is not proven, so the tree is untrusted.
             walker.note_untrusted("[[ ]] comparison side the walker cannot split")
-            continue
-        operand = n.is_named and n.type != "test_operator"
-        if operand and after is not None:
-            role = {"=~": "test_regex"}.get(after, "test_pattern")
-        elif operand and found and found[-1][0].end_byte == n.start_byte:
-            role = found[-1][1]  # a piece of the word before (`"d"e`)
+        elif n.type not in ("[[", "]]"):
+            leaves.append(n)
+    leaves.sort(key=lambda n: n.start_byte)
+    source = walker.source
+    # bash's tokens: ("token", [node]) for an operator token, ("word", pieces) for a word.
+    tokens: list[tuple[str, list[tree_sitter.Node]]] = []
+    breaks: list[bool] = []  # whether a line break is before each token (and the `]]`)
+    previous = node.children[0].end_byte if node.children else node.start_byte
+    for n in leaves + [None]:
+        at = n.start_byte if n is not None else (
+            node.children[-1].start_byte if node.children and node.children[-1].type == "]]"
+            else node.end_byte
+        )
+        gap = source[previous:at]
+        if not re.fullmatch(rb"(?:[ \t\n]|\\\n)*", gap):
+            walker.note_untrusted("[[ ]] test the walker cannot split into words")
+        if n is None:
+            breaks.append(b"\n" in gap.replace(b"\\\n", b""))
+            break
+        is_token = not n.is_named and n.type in _TEST_TOKENS
+        if not n.is_named and not is_token and n.type not in _TEST_WORD_LEAVES:
+            # A token bash does not end a word at (the `|` the grammar reads in
+            # `[[ x == a\|b ]]`): the grammar's reading is not bash's.
+            walker.note_untrusted("[[ ]] test the walker cannot split into words")
+        if (not gap and not is_token and tokens and tokens[-1][0] == "word"):
+            tokens[-1][1].append(n)  # a piece of the word before (`"d"e`)
         else:
-            role = "test_operand"
-        if after is not None and not operand:
-            walker.note_untrusted("[[ ]] comparison with no word on its right")
-        if operand:
-            found.append((n, role))
-            if after is not None:
-                sides.append((operator_end, n))
-        after = n.type if not operand and n.type in _PATTERN_OPERATORS + ("=~",) else None
-        operator_end = n.end_byte
-    if after is not None:
-        walker.note_untrusted("[[ ]] comparison with no word on its right")
+            tokens.append(("token" if is_token else "word", [n]))
+            breaks.append(b"\n" in gap.replace(b"\\\n", b""))
+        previous = n.end_byte
+
+    def text(i: int) -> str | None:
+        """Token ``i``'s text if it is a word, else None (an operator token or the end)."""
+        if i >= len(tokens) or tokens[i][0] != "word":
+            return None
+        pieces = tokens[i][1]
+        return walker.span(pieces[0].start_byte, pieces[-1].end_byte)
+
+    roles: dict[int, str] = {}  # word index -> role
+    operators: set[int] = set()  # word indexes bash reads as an operator or a `!`
+    sides: list[tuple[int, tree_sitter.Node]] = []  # (operator end, first piece)
+
+    def operand(i: int, role: str, after: str) -> None:
+        """Token ``i`` must be a word on the same line as the operator before it."""
+        if text(i) is None:
+            if after in _PATTERN_OPERATORS + ("=~",):
+                walker.note_untrusted("[[ ]] comparison with no word on its right")
+            raise _TestSyntax
+        if breaks[i] and after not in _PATTERN_OPERATORS + ("=~",):
+            raise _TestSyntax  # left to `_test_words_split` for a comparison's right side
+        roles[i] = role
+
+    def kind(i: int) -> str | None:
+        return tokens[i][1][0].type if i < len(tokens) and tokens[i][0] == "token" else None
+
+    # bash's `cond_expr`, iteratively: a term, then `&&` or `||` and a term, and so on;
+    # `(` opens a nested expression. A line break may come where a term starts and after
+    # a term with an operator, nowhere else (bash 5.3).
+    i, depth, expect_term = 0, 0, True
+    try:
+        while True:
+            if expect_term:
+                word = text(i)
+                if kind(i) == "(":
+                    depth, i = depth + 1, i + 1
+                elif word == "!":
+                    operators.add(i)
+                    i += 1
+                elif word in _TEST_UNARY:
+                    operators.add(i)
+                    operand(i + 1, "test_operand", word)
+                    i, expect_term = i + 2, False
+                elif word is not None:
+                    roles[i] = "test_operand"
+                    after = text(i + 1)
+                    if after in _TEST_BINARY or kind(i + 1) in ("<", ">"):
+                        if breaks[i + 1]:
+                            raise _TestSyntax
+                        operators.add(i + 1)
+                        op = after or kind(i + 1) or ""
+                        role = {"=~": "test_regex"}.get(op, "test_pattern"
+                                                         if op in _PATTERN_OPERATORS
+                                                         else "test_operand")
+                        operand(i + 2, role, op)
+                        if op in _ARITHMETIC_TESTS and not (
+                            _word_pure(text(i) or "") and _word_pure(text(i + 2) or "")
+                        ):
+                            # bash evaluates both sides as arithmetic (`[[ -foo -eq +X ]]`
+                            # reads the variables `foo` and `X`), wherever the grammar
+                            # hangs the operator.
+                            walker.note_untrusted(
+                                "arithmetic on a value the walker cannot prove is a number")
+                        if op in _PATTERN_OPERATORS + ("=~",):
+                            sides.append((tokens[i + 1][1][-1].end_byte, tokens[i + 2][1][0]))
+                        i, expect_term = i + 3, False
+                    else:
+                        # `[[ x ]]` is `[[ -n x ]]`: the term ends at `&&`, `||`, `)` or
+                        # the end, on the same line.
+                        if after is not None or breaks[i + 1]:
+                            raise _TestSyntax
+                        i, expect_term = i + 1, False
+                else:
+                    raise _TestSyntax
+            elif i >= len(tokens):
+                if depth:
+                    raise _TestSyntax
+                break
+            elif kind(i) in ("&&", "||"):
+                i, expect_term = i + 1, True
+            elif kind(i) == ")" and depth:
+                depth, i = depth - 1, i + 1
+            else:
+                raise _TestSyntax
+    except _TestSyntax:
+        # The words past the error keep no proven role: each is published as an operand.
+        walker.note_untrusted("[[ ]] test bash does not parse as the walker reads it")
+    found: list[tuple[tree_sitter.Node, str]] = []
+    for index, (what, pieces) in enumerate(tokens):
+        if what == "word" and index not in operators:
+            role = roles.get(index, "test_operand")
+            found.extend((piece, role) for piece in pieces)
     if not _test_words_split(walker, found, sides):
         walker.note_untrusted("[[ ]] comparison side the walker cannot split")
     return found
@@ -1698,7 +1856,8 @@ def _test_operands(
 
 # Characters that end a `[[ … ]]` word when unquoted: a regex after `=~` runs to the next
 # blank (`"b"|c` is one regex); any other word also ends at an operator (`b&&c` is `b`,
-# `&&`, `c`). `;` and `&` end a regex too, to be safe.
+# `&&`, `c`). `;` and `&` end a regex too, to be safe, and so do `<` and `>` outside its
+# parentheses (bash 5.3 rejects `[[ x =~ a<b ]]` and accepts `[[ x =~ (<a>) ]]`).
 _TEST_WORD_ENDS = {"test_regex": " \t\n;&", None: " \t\n;&|<>()"}
 
 
@@ -1735,7 +1894,74 @@ def _test_words_split(
                 _TEST_WORD_ENDS.get(role, _TEST_WORD_ENDS[None]),
             ):
                 return False
+            elif piece.type == "regex" and not piece.named_children and any(
+                s in piece.text for s in (b"`", b"$(", b"<(", b">(")
+            ):
+                # `[[ x =~ (`id`) ]]`: bash runs the substitution, which the grammar left
+                # in an opaque regex leaf, so no invocation reports it.
+                return False
+            elif role == "test_regex" and piece.type in ("word", "regex") and _regex_unproven(
+                piece.text.decode("utf-8", "surrogatepass")
+            ):
+                return False
     return True
+
+
+def _regex_unproven(text: str) -> bool:
+    """Whether bash may read a regex word otherwise than as one word: it holds a ``<`` or
+    ``>`` outside quotes, not escaped, not in a ``${…}`` and not inside parentheses (it
+    ends the word there), or parentheses bash does not pair (a syntax error). bash pairs
+    every unquoted, unescaped ``(`` and ``)``, also inside a bracket expression
+    (`[[ x =~ [(] ]]` is an error)."""
+    i, quote, depth, angle = 0, "", 0, False  # quote: "'", '"' or "ansi" (`$'…'`)
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote:
+            if c == {"ansi": "'"}.get(quote, quote):
+                quote = ""
+        elif c == "$" and text[i + 1 : i + 2] == "$":
+            i += 2  # `$$`, the shell's process ID: the next `{` or `'` is not a `$`'s
+            continue
+        elif c == "$" and text[i + 1 : i + 2] == "[":
+            return True  # `$[…]` arithmetic, which bash reads to its `]`
+        elif c == "$" and text[i + 1 : i + 2] == "'":
+            quote, i = "ansi", i + 1
+        elif c == "$" and text[i + 1 : i + 2] == "{" and not depth:
+            # A parameter expansion is read whole (`${v:-<}`): skip to its closing brace.
+            # Inside parentheses bash pairs the parentheses in it too (`(${v:-(})` is an
+            # error), so there it is scanned like the rest.
+            braces, i, inner = 1, i + 2, ""  # inner: the quote open in the expansion
+            while i < len(text) and braces:
+                if text[i] == "\\" and inner != "'":
+                    i += 1
+                elif inner:
+                    if text[i] == inner:
+                        inner = ""
+                elif text[i] in "'\"":
+                    inner = text[i]  # a quoted brace does not count (`${v:-"{"}`)
+                elif text[i] == "$" and text[i + 1 : i + 2] == "{":
+                    braces, i = braces + 1, i + 1  # only `${` nests (`${v:-[{]}` is one)
+                elif text[i] == "}":
+                    braces -= 1
+                i += 1
+            if braces:
+                return True
+            continue
+        elif c in "'\"":
+            quote = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth < 0:
+                return True
+        elif c in "<>" and not depth:
+            angle = True
+        i += 1
+    return angle or depth != 0
 
 
 def _unquoted_any(text: str, chars: str) -> bool:
@@ -2253,6 +2479,7 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
     nested: list[Redirect] = []
     nested_substitutions = False
     piped = False
+    arguments: list[list[int]] = []  # words of the command after the delimiter
     for i, child in enumerate(node.children):
         fname = node.field_name_for_child(i)
         if not child.is_named:
@@ -2278,6 +2505,13 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
             walker.visit(child, ctx, depth + 1)
         else:
             # The rest of the command line, which tree-sitter hangs under the here-doc.
+            # Its words are the command's (`cat <<E x y` runs `cat x y`), as after a file
+            # redirect's target; pieces with no space between them are one word (#74).
+            if fname == "argument" and not piped:
+                if arguments and arguments[-1][1] == child.start_byte:
+                    arguments[-1][1] = child.end_byte
+                else:
+                    arguments.append([child.start_byte, child.end_byte])
             if piped or child.type == "pipeline":
                 rest = PIPE
             elif ctx.stdin.kind == "pipe":
@@ -2315,6 +2549,12 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
         heredoc_operator=True,
         start=node.start_byte,
     )
+    if arguments:
+        if not all(_metachar_or_edge(walker.source, a - 1) and _metachar_or_edge(walker.source, b)
+                   for a, b in arguments):
+            # `<<E a<CR>b`: one word to bash, two pieces in the tree.
+            walker.note_untrusted("here-doc argument the parser split where bash does not")
+        walker.operands[id(record)] = [(a, b) for a, b in arguments]
     walker.layer.redirects.append(record)
     return [record, *nested]
 

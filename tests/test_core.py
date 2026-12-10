@@ -134,6 +134,10 @@ UNTRUSTED = {
     # unmatched quote (#82).
     "[[ x =~ ${v:-$$'a\\'b'} ]]": "[[ ]] comparison side the walker cannot split",
     "[ x ] </dev/null $y": "arithmetic on a value",
+    # `>&2>f`: the `2` is the target of `>&`, so the last redirect is stdout's (#82).
+    "cat >&2>/dev/null": "target of the one before",
+    "cat 2>&2>/dev/null": "target of the one before",
+    "[ x ] </dev/null y 2>&2>/dev/null": "target of the one before",
     "[ x ] <<E $y\nh\nE": "arithmetic on a value",
     "[ x ] </dev/null -v \"a[$(id)]\"": "arithmetic on a value",
     # bash 5.3 reads a number past INT_MAX as a word: `echo y 2147483648>&2` prints it.
@@ -1860,3 +1864,9 @@ def test_a_long_numeric_descriptor_is_read_without_converting_it():
     walked = bashwalker.walk("echo x " + "0" * 4400 + "1>/dev/null")
     assert [w.text for w in walked.invocations[0].words] == ["echo", "x"]
     assert bashwalker.walk("echo x " + "9" * 4400 + ">/dev/null").untrusted
+
+
+def test_a_recovered_bracket_argument_that_is_not_utf_8_is_walked():
+    # A lone surrogate (an undecodable byte) in a word after a redirect on `[ … ]` gives
+    # a walk, not a UnicodeEncodeError, when the arguments are checked as `test`'s (#82).
+    assert bashwalker.walk("[ x ] </dev/null \udcff").invocations

@@ -1654,7 +1654,9 @@ def _test_command(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ())
         # The Rule 1 check of `[ … ]`'s words reads only the text inside the brackets:
         # judge the whole argument list as `test`'s too (`[ x ] </x $y`, #82).
         whole = "test " + " ".join(w.source for w in words[1:])
-        if _unproven_arithmetic(parse_source(whole.encode()).root_node):
+        if _unproven_arithmetic(
+            parse_source(whole.encode("utf-8", "surrogatepass")).root_node
+        ):
             walker.note_untrusted("arithmetic on a value the walker cannot prove is a number")
     if any(r.operator in INPUT_OPERATORS or r.operator == "<>" for r in loose):
         stdin = UNKNOWN  # a loose `<` inside the test reads a file the tree does not give
@@ -2449,10 +2451,19 @@ def _is_descriptor_token(text: str) -> bool:
     return bool(_NAMED_DESCRIPTOR.fullmatch(text))
 
 
+def _target_taken_as_descriptor(walker: Walker, start: int) -> None:
+    """A descriptor written straight after `<`, `>` or `&` is the end of the redirect
+    before it, its target (`>&2>f`: bash reads `>&2` then `>f`, so the last one is
+    stdout's), which the grammar reads as this redirect's descriptor (#82)."""
+    if start > 0 and walker.source[start - 1 : start] in (b"<", b">", b"&"):
+        walker.note_untrusted("redirect descriptor that is the target of the one before")
+
+
 def _descriptor(walker: Walker, node) -> str | None:
     child = node.child_by_field_name("descriptor")
     if child is not None:
         text = walker.text(child)
+        _target_taken_as_descriptor(walker, child.start_byte)
         if not _is_descriptor_token(text):
             # `echo y 2147483648>&2`: bash reads a number past INT_MAX as a word, which the
             # grammar takes for a descriptor (#82).
@@ -2463,6 +2474,7 @@ def _descriptor(walker: Walker, node) -> str | None:
     token = walker.adjacent_token(node.start_byte)
     if token is None or not _is_descriptor_token(token[1]):
         return None
+    _target_taken_as_descriptor(walker, token[0])
     return token[1]
 
 

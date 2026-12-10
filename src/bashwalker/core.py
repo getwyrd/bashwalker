@@ -1643,6 +1643,14 @@ def _test_command(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ())
         for record in visited:
             records.append(record)
             stdin = _stdin_after(record, stdin)
+    # Words the grammar hangs under a redirect after the test (`[ x ] <<E y`) are `[`'s
+    # arguments, as for a simple command (#82): bash 5.3 runs `[ x ] y`.
+    recovered = sorted(span for record in records
+                       for span in walker.operands.pop(id(record), ()))
+    if recovered:
+        extra = [make_word(walker.span(start, end)) for start, end in recovered]
+        words.extend(extra)
+        walker.layer.words.extend(extra)
     if any(r.operator in INPUT_OPERATORS or r.operator == "<>" for r in loose):
         stdin = UNKNOWN  # a loose `<` inside the test reads a file the tree does not give
     walker.layer.invocations.append(
@@ -1732,6 +1740,13 @@ def _test_operands(
             leaves.append(n)
     leaves.sort(key=lambda n: n.start_byte)
     source = walker.source
+    close = node.children[-1] if node.children else None
+    if close is not None and close.type == "]]" and not _metachar_or_edge(
+        source, close.end_byte
+    ):
+        # `[[ -1 ]]#x`: bash reads `]]#x` as one word, so the test does not end there,
+        # where the grammar ends it and takes `#x` for a comment (#82).
+        walker.note_untrusted("[[ ]] test with a ]] that does not end a word")
     # bash's tokens: ("token", [node]) for an operator token, ("word", pieces) for a word.
     tokens: list[tuple[str, list[tree_sitter.Node]]] = []
     breaks: list[bool] = []  # whether a line break is before each token (and the `]]`)
@@ -1755,6 +1770,10 @@ def _test_operands(
         if (not gap and not is_token and tokens and tokens[-1][0] == "word"):
             tokens[-1][1].append(n)  # a piece of the word before (`"d"e`)
         else:
+            if not is_token and source[n.start_byte : n.start_byte + 1] == b"#":
+                # A `#` that starts a word starts a comment in bash (`[[ a == #x ]]`,
+                # `=~ #c`), which the grammar may take for an operand (#82).
+                walker.note_untrusted("[[ ]] comparison side the walker cannot split")
             tokens.append(("token" if is_token else "word", [n]))
             breaks.append(b"\n" in gap.replace(b"\\\n", b""))
         previous = n.end_byte
@@ -1779,6 +1798,11 @@ def _test_operands(
         if breaks[i] and after not in _PATTERN_OPERATORS + ("=~",):
             raise _TestSyntax  # left to `_test_words_split` for a comparison's right side
         roles[i] = role
+
+    if any(text(i) == "]]" for i in range(len(tokens))):
+        # bash ends the test at the first `]]` word, wherever it stands (`[[ ]] ]]` is an
+        # empty test, an error); the grammar may read it as an operand (#82).
+        walker.note_untrusted("[[ ]] test with a ]] that does not end a word")
 
     def kind(i: int) -> str | None:
         return tokens[i][1][0].type if i < len(tokens) and tokens[i][0] == "token" else None
@@ -1871,15 +1895,18 @@ def _test_words_split(
     stands between blanks (a newline or comment after the operator is an error in bash)
     and that no word-level node holds an unquoted character that ends a word there."""
     source = walker.source
-    starts = {n.id for _, n in sides}
+    operator_ends = {first.id: end for end, first in sides}
+    # Where the word each piece belongs to ends: pieces with no gap are one word (`"d"e`).
+    # One pass from the back, so a long test stays linear (Rule 5, #82).
+    word_ends = [0] * len(found)
+    for i in range(len(found) - 1, -1, -1):
+        n = found[i][0]
+        adjacent = i + 1 < len(found) and found[i + 1][0].start_byte == n.end_byte
+        word_ends[i] = word_ends[i + 1] if adjacent else n.end_byte
     for i, (n, role) in enumerate(found):
-        end = n.end_byte
-        for later, _ in found[i + 1 :]:  # pieces of the same word (`"d"e`)
-            if later.start_byte != end:
-                break
-            end = later.end_byte
-        if n.id in starts:
-            operator_end = next(o for o, first in sides if first.id == n.id)
+        end = word_ends[i]
+        if n.id in operator_ends:
+            operator_end = operator_ends[n.id]
             if not re.fullmatch(rb"[ \t]+", source[operator_end : n.start_byte]):
                 return False
             if source[end : end + 1] not in (b" ", b"\t", b"\n"):
@@ -1938,8 +1965,10 @@ def _regex_unproven(text: str) -> bool:
                 if text[i] == "\\" and inner != "'":
                     i += 1
                 elif inner:
-                    if text[i] == inner:
+                    if text[i] == {"ansi": "'"}.get(inner, inner):
                         inner = ""
+                elif text[i] == "$" and text[i + 1 : i + 2] == "'":
+                    inner, i = "ansi", i + 1  # `$'…'`: `\'` does not close it (#82)
                 elif text[i] in "'\"":
                     inner = text[i]  # a quoted brace does not count (`${v:-"{"}`)
                 elif text[i] == "$" and text[i + 1 : i + 2] == "{":
@@ -2698,6 +2727,13 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
         # `enable -n command` makes a later `command x` run a `command` program from PATH,
         # like `hash -p`.
         walker.note_untrusted("enable with a builtin name, which changes what a command name runs")
+    if any(
+        i.kind == "command" and not i.assignments and i.words and i.words[0].source == "]]"
+        for i in layer.invocations
+    ):
+        # bash reads an unquoted `]]` in command position as the reserved word, so
+        # `true && ]]` is a syntax error; the grammar takes it for a command name (#82).
+        walker.note_untrusted("]] as a command name, a reserved word in bash")
     if any(_may_set_nocasematch(i) for i in layer.invocations):
         # With nocasematch a pattern matches its text in any case (`[[ A == "a" ]]`). It
         # changes no other fact, so the tree stays trusted (ADR-0010 covers reading).

@@ -42,7 +42,10 @@ is enough to make the whole tree untrusted. The reasons come from two places:
   grammar splits where bash does not, such as `a\|b)` or a carriage return, a
   `[[ … ]]` comparison with no word right after its operator, a `[[ … ]]` test bash
   rejects as the walker reads its words (`[[ -a -a -a ]]`, `[[ -q x ]]`, a line break
-  inside a term, #74), and a `[[ … ]]` word the
+  inside a term, #74), a `]]` bash does not read as the test's end (`[[ -1 ]]#x`,
+  where `]]#x` is one word; a bare `]]` word inside the test, which bash takes for its
+  end; `]]` as a command name, a reserved word, #82), a word starting with `#` where
+  an operand belongs (`=~ #c`: a comment to bash, #82), and a `[[ … ]]` word the
   walker cannot prove bash splits the same way: a comparison side not between blanks
   (`"b"|c`, a newline or comment after the operator), a token the grammar reads where
   bash does not end a word, or a word holding an unquoted blank or operator character; in

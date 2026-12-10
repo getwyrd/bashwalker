@@ -116,6 +116,16 @@ UNTRUSTED = {
     "[[ a ==\n a ]]": "[[ ]] comparison side the walker cannot split",
     "[[ a == # c\n a ]]": "[[ ]] comparison side the walker cannot split",
     "[[ a =~\n a ]]": "[[ ]] comparison side the walker cannot split",
+    # bash 5.3 reads `]]#x` as one word (`#` starts a comment only at a word's start), so
+    # the test has no end; and `#x` where an operand belongs is a comment (#82).
+    "[[ -1 ]]#x": "]] that does not end a word",
+    "[[ x == y ]]#c": "]] that does not end a word",
+    "[[ -1 =~ #comment\n]]": "[[ ]] comparison side the walker cannot split",
+    "[[ ]] ]]": "]] that does not end a word",
+    "[[ x || ]] ]]": "]] that does not end a word",
+    "true && ]]": "]] as a command name",
+    "]] x": "]] as a command name",
+    "[[ a == #x ]]": "syntax error",  # the grammar fails here itself
     "declare -a 'x[b[0]+$(touch m)0]=1'": "subscript with a substitution",
     "a['$(touch m)0']=1": "subscript with a substitution",
     "v='x'; printf '%s' \"${v@P}\"": "@P",
@@ -859,6 +869,16 @@ def construct_words(command: str) -> list[tuple[str, str, bool]]:
 
 # Words outside simple commands, each with its role (#58); checked against bash 5.3.
 CONSTRUCT_WORDS = {
+    # `$'…'` inside a regex's `${…}`: its `\'` does not close it (#82; bash 5.3 matches
+    # `[[ "it's" =~ ${v:-$'it\'s'} ]]`).
+    "[[ x =~ ${v:-$'it\\'s'} ]]": [("test_operand", "x", True),
+                                   ("test_regex", "${v:-it's}", False)],
+    # A `#` inside a word is no comment, and `]]` may be followed by any metacharacter.
+    "[[ a#b == a# ]]": [("test_operand", "a#b", True), ("test_pattern", "a#", True)],
+    "[[ a ]];b": [("test_operand", "a", True)],
+    "[[ a ]]&&b": [("test_operand", "a", True)],
+    "[[ a ]]|cat": [("test_operand", "a", True)],
+    "[[ a ]] # c": [("test_operand", "a", True)],
     "for f in a \"b\"c; do :; done": [("for_word", "a", True), ("for_word", "bc", True)],
     "select f in a b; do :; done": [("for_word", "a", True), ("for_word", "b", True)],
     "for f; do :; done": [],
@@ -1009,6 +1029,10 @@ def test_heredoc_body_starts_after_the_line_its_operator_is_on(command):
         ("cat <<E x y\nhello\nE", ["cat", "x", "y"], "hello\n"),
         ("cat <<E x\"y\"z\nhello\nE", ["cat", "xyz"], "hello\n"),
         ("cat >f <<E x\nhi\nE", ["cat", "x"], "hi\n"),
+        # The `[` builtin takes them too (bash 5.3: `[ x ] <<E ]` says `x: unary operator
+        # expected`, so the last `]` is its argument; #82).
+        ("[ x ] <<E y\nhi\nE", ["[", "x", "]", "y"], "hi\n"),
+        ("[ x ] <<E ] z\nhi\nE", ["[", "x", "]", "]", "z"], "hi\n"),
         # The feed keeps the body's leading blanks (bash sends `  hello\n`).
         ('cat <<E | tr "a\nb" z\n  hello\nE', ["cat"], "  hello\n"),
     ],

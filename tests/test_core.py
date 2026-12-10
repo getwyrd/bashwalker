@@ -1901,6 +1901,7 @@ def test_a_descriptor_inside_a_substitution_in_a_target_is_trusted():
         ("{ :; } 3>&1 \r 0</dev/null", "redirect operand the parser split"),
         ("{ :; } 3>&1 \v 0</dev/null", "redirect operand the parser split"),
         ("{ :; } 3>&1 \f 0</dev/null", "redirect operand the parser split"),
+        ("{ :; } 3>&1 \\  0</dev/null", "redirect operand the parser split"),
         ("{ :; } 3>&- \r 0</dev/null", "word after a redirect close"),
         # After an escaped metacharacter the digits end a word (`;0`, `a 2`) and the
         # redirect is on its default descriptor; main read them as the descriptor.

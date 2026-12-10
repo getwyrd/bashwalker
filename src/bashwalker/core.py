@@ -2486,6 +2486,8 @@ def _skipped_word_before(source: bytes, at: int) -> bool:
     bash reads as a word (`3>&1 <CR> 0<x`, a vertical tab or form feed too; #84)."""
     i = at - 1
     while i >= 0 and source[i : i + 1] in (b" ", b"\t"):
+        if _escaped(source, i):  # `\ ` is a word to bash
+            return True
         i -= 1
     return source[i : i + 1] in (b"\r", b"\v", b"\f")
 

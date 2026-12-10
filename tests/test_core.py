@@ -138,6 +138,11 @@ UNTRUSTED = {
     "cat >&2>/dev/null": "target of the one before",
     "cat 2>&2>/dev/null": "target of the one before",
     "[ x ] </dev/null y 2>&2>/dev/null": "target of the one before",
+    "cat >& 2>/dev/null": "target of the one before",
+    "[ x ] >& 2>/dev/null y": "target of the one before",
+    # A carriage return after a target is part of bash's filename (#82).
+    "cat </dev/null\r y": "redirect target the parser ends",
+    "[ x ] </dev/null\r y": "redirect target the parser ends",
     "[ x ] <<E $y\nh\nE": "arithmetic on a value",
     "[ x ] </dev/null -v \"a[$(id)]\"": "arithmetic on a value",
     # bash 5.3 reads a number past INT_MAX as a word: `echo y 2147483648>&2` prints it.
@@ -1870,3 +1875,10 @@ def test_a_recovered_bracket_argument_that_is_not_utf_8_is_walked():
     # A lone surrogate (an undecodable byte) in a word after a redirect on `[ … ]` gives
     # a walk, not a UnicodeEncodeError, when the arguments are checked as `test`'s (#82).
     assert bashwalker.walk("[ x ] </dev/null \udcff").invocations
+
+
+def test_a_descriptor_after_and_and_is_not_a_target():
+    # `&&` is no redirect: its `&` does not make the `2` a target (#82).
+    walked = bashwalker.walk("true &&2>/dev/null true")
+    assert walked.untrusted == ()
+    assert [r.descriptor for r in walked.invocations[1].redirects] == ["2"]

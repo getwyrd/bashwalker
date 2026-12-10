@@ -1324,6 +1324,9 @@ class Walker:
         # them under the redirect, bash passes them to the command. Keyed by the
         # redirect's id until the simple command that owns the redirect takes them.
         self.operands: dict[int, list[tuple[int, int]]] = {}
+        # Where each redirect target written so far ends, so a later redirect's
+        # descriptor inside one is caught (`>& 2>f`, #82).
+        self.target_spans: list[tuple[int, int]] = []
         # Per invocation, in the same order: its command node's byte span and whether a
         # loop or function body around it may run it again after later commands.
         self.spans: list[tuple[int, int, bool]] = []
@@ -2452,10 +2455,10 @@ def _is_descriptor_token(text: str) -> bool:
 
 
 def _target_taken_as_descriptor(walker: Walker, start: int) -> None:
-    """A descriptor written straight after `<`, `>` or `&` is the end of the redirect
-    before it, its target (`>&2>f`: bash reads `>&2` then `>f`, so the last one is
-    stdout's), which the grammar reads as this redirect's descriptor (#82)."""
-    if start > 0 and walker.source[start - 1 : start] in (b"<", b">", b"&"):
+    """A descriptor that lies in the target of the redirect before it is that target:
+    in `>&2>f` and `>& 2>f` bash reads `>&2` then `>f`, so the last one is stdout's,
+    where the grammar reads `2` as this redirect's descriptor (#82)."""
+    if any(a <= start < b for a, b in walker.target_spans):
         walker.note_untrusted("redirect descriptor that is the target of the one before")
 
 
@@ -2518,6 +2521,12 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
         else:
             spans.append([t.start_byte, t.end_byte])
     target = make_word(walker.span(*spans[0])) if spans else None
+    if spans:
+        a, b = spans[0]
+        walker.target_spans.append((a, b))
+        if not _metachar_or_edge(walker.source, b):
+            # `</x<CR> y`: the carriage return is part of bash's filename (#82).
+            walker.note_untrusted("redirect target the parser ends where bash does not")
     readable = not missing
     # Words after the target are the command's, expanded before any redirect, so their
     # substitutions read the command's stdin (`: </x >/dev/null "$(bash)"` reads the

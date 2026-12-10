@@ -1880,3 +1880,5 @@ def test_a_descriptor_inside_a_substitution_in_a_target_is_trusted():
     # The `2` is the inner command's descriptor, not the outer target's (#82).
     walked = bashwalker.walk('echo >"$(echo 2>/dev/null; echo name)"')
     assert walked.untrusted == ()
+    # A close has no target, so the `0` after it is the next redirect's descriptor.
+    assert bashwalker.walk(": 3>&- 0</dev/null").untrusted == ()

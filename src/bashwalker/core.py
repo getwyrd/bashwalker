@@ -2510,7 +2510,8 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
     target = make_word(walker.span(*spans[0])) if spans else None
     if spans:
         a, b = spans[0]
-        walker.target_starts.add(a)
+        if operator not in (">&-", "<&-"):  # a close has no target (`3>&- 0<x`)
+            walker.target_starts.add(a)
         if not _metachar_or_edge(walker.source, b):
             # `</x<CR> y`: the carriage return is part of bash's filename (#82).
             walker.note_untrusted("redirect target the parser ends where bash does not")

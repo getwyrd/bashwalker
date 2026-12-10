@@ -1882,3 +1882,58 @@ def test_a_descriptor_inside_a_substitution_in_a_target_is_trusted():
     assert walked.untrusted == ()
     # A close has no target, so the `0` after it is the next redirect's descriptor.
     assert bashwalker.walk(": 3>&- 0</dev/null").untrusted == ()
+
+
+
+@pytest.mark.parametrize(
+    ("command", "reason"),
+    [
+        # bash 5.3 passes the word after a close to the command (`printf "[%s]" </dev/null
+        # 0>&- y` prints `[y]`), or reads it as an assignment; main took it for the close's
+        # target on a trusted walk (#84).
+        ("cat </dev/null 0>&- y", "word after a redirect close"),
+        ("cat <&- y", "word after a redirect close"),
+        ("FOO=x 0>&- BAR=x", "word after a redirect close"),
+        ("0>&- let x", "word after a redirect close"),
+        # Joined to the close, the `0` is the next close's descriptor (bash closes fd 0).
+        ("cat 3>&-0>&-", "word after a redirect close"),
+        # A carriage return the grammar skips before the next descriptor is a word to bash.
+        ("{ :; } 3>&1 \r 0</dev/null", "redirect operand the parser split"),
+        # Between the operator and the target, the skipped character is bash's target.
+        ("{ :; } > \r /dev/null 0</dev/null", "redirect target the parser starts"),
+        ("cat > \r /dev/null", "redirect target the parser starts"),
+        ("{ :; } 3>&1 \v 0</dev/null", "redirect operand the parser split"),
+        ("{ :; } 3>&1 \f 0</dev/null", "redirect operand the parser split"),
+        ("{ :; } 3>&1 \\  0</dev/null", "redirect operand the parser split"),
+        ("{ :; } 3>&- \r 0</dev/null", "word after a redirect close"),
+        # After an escaped metacharacter the digits end a word (`;0`, `a 2`) and the
+        # redirect is on its default descriptor; main read them as the descriptor.
+        ("cat \\;0>&-", "after an escaped metacharacter"),
+        ("cat \\;2>&- x", "after an escaped metacharacter"),
+        ("cat a\\ 2>/dev/null", "after an escaped metacharacter"),
+        ("printf 2\\\t0>/dev/null", "after an escaped metacharacter"),
+    ],
+)
+def test_redirect_closes_and_escaped_boundaries_are_untrusted(command, reason):
+    found = bashwalker.walk(command).untrusted
+    assert any(reason in f for f in found), (command, found)
+
+
+def test_a_close_with_two_words_after_it_stays_untrusted():
+    # The grammar reports a syntax error for `<&- y z` and `3>&- y z` (#84).
+    for command in ("cat <&- y z", "cat 3>&- y z"):
+        assert bashwalker.walk(command).untrusted, command
+
+
+@pytest.mark.parametrize("command", [
+    "printf '%s' 3>/dev/null a\\  0</dev/null",  # the escaped space ends `a `, parsed
+    "cat 2>&-", "exec 3>&-", "cat 0<&- <x", "{ :; } 3>&- 0</dev/null", "echo x>&2",
+    "cat a\\\\ 2>x", 'cat "x"2>/dev/null',
+])
+def test_plain_closes_and_descriptors_stay_trusted(command):
+    assert bashwalker.walk(command).untrusted == (), command
+
+
+def test_a_close_displays_without_the_next_descriptor():
+    (close, _) = bashwalker.walk(": 3>&- 0</dev/null").invocations[0].redirects
+    assert close.display == "3>&-"

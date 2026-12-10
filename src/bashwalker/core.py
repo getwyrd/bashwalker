@@ -2464,6 +2464,12 @@ def _descriptor(walker: Walker, node) -> str | None:
     token = walker.adjacent_token(node.start_byte)
     if token is None or not _is_descriptor_token(token[1]):
         return None
+    if token[0] > 0 and _escaped(walker.source, token[0] - 1):
+        # `\;0>&-`, `a\ 2>x`: an escaped metacharacter is no word boundary, so bash reads
+        # the digits as the end of a word and the redirect on its default descriptor. The
+        # grammar splits the word there, so the tree is untrusted (#84).
+        walker.note_untrusted("redirect descriptor after an escaped metacharacter")
+        return None
     _target_taken_as_descriptor(walker, token[0])
     return token[1]
 
@@ -2475,7 +2481,20 @@ def _operator(node) -> str:
     return ""
 
 
-def _redirect_operands(walker: Walker, spans) -> list[tuple[int, int]]:
+def _skipped_word_before(source: bytes, at: int, floor: int = 0) -> bool:
+    """Whether the blanks before `at` hide a character the grammar skips as space but
+    bash reads as a word (`3>&1 <CR> 0<x`, a vertical tab or form feed too; #84). The
+    scan stops at ``floor``, the end of the word before, which the grammar did parse
+    (`a\\  0<x` ends that word with an escaped space)."""
+    i = at - 1
+    while i >= floor and source[i : i + 1] in (b" ", b"\t"):
+        if _escaped(source, i):  # `\ ` is a word to bash
+            return True
+        i -= 1
+    return i >= floor and source[i : i + 1] in (b"\r", b"\v", b"\f")
+
+
+def _redirect_operands(walker: Walker, spans, floor: int) -> list[tuple[int, int]]:
     """The command words among ``spans``, the words the grammar hangs under a redirect
     after its target or here-doc delimiter. A word written right before a redirect
     operator is that redirect's descriptor, not a word (`y 0</dev/null`, #82). A word
@@ -2486,10 +2505,14 @@ def _redirect_operands(walker: Walker, spans) -> list[tuple[int, int]]:
             # `</x<CR>0>y`: bash reads `/x<CR>0` as one word, the grammar two.
             walker.note_untrusted("redirect operand the parser split where bash does not")
         if source[b : b + 1] in (b"<", b">") and _is_descriptor_token(walker.span(a, b)):
+            if _skipped_word_before(source, a, floor):
+                walker.note_untrusted("redirect operand the parser split where bash does not")
+            floor = b
             continue
         if not _metachar_or_edge(source, b):
             walker.note_untrusted("redirect operand the parser split where bash does not")
         words.append((a, b))
+        floor = b
     return words
 
 
@@ -2507,6 +2530,21 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
             spans[-1][1] = t.end_byte
         else:
             spans.append([t.start_byte, t.end_byte])
+    if operator in (">&-", "<&-"):
+        # A close has no target, but the grammar hangs the next word under it, which bash
+        # passes to the command (`0>&- y`) or reads as an assignment (`FOO=x 0>&- BAR=x`).
+        # The walker does not place it: the tree is untrusted (#84).
+        source = walker.source
+        if any(not (source[a - 1 : a] in (b" ", b"\t") and source[b : b + 1] in (b"<", b">")
+                    and _is_descriptor_token(walker.span(a, b))
+                    and not _skipped_word_before(source, a)) for a, b in spans):
+            # (A descriptor of the next redirect, after a blank, is not such a word:
+            # `3>&- 0</x`. Joined to the close, `3>&-0>&-`, bash reads it as the next
+            # close's descriptor, which the walker does not see.)
+            walker.note_untrusted("word after a redirect close, which has no target")
+        operands, spans = [], []
+    else:
+        operands = spans[1:]
     target = make_word(walker.span(*spans[0])) if spans else None
     if spans:
         a, b = spans[0]
@@ -2515,11 +2553,16 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
         if not _metachar_or_edge(walker.source, b):
             # `</x<CR> y`: the carriage return is part of bash's filename (#82).
             walker.note_untrusted("redirect target the parser ends where bash does not")
+        op = next((c for c in node.children if c.type == operator), None)
+        if op is not None and _skipped_word_before(walker.source, a, op.end_byte):
+            # `> <CR> /x`: the carriage return the grammar skips is bash's target, and
+            # `/x` a word of the command (#84).
+            walker.note_untrusted("redirect target the parser starts where bash does not")
     readable = not missing
     # Words after the target are the command's, expanded before any redirect, so their
     # substitutions read the command's stdin (`: </x >/dev/null "$(bash)"` reads the
     # terminal or pipe, not /x).
-    operand_start = spans[1][0] if len(spans) > 1 else None
+    operand_start = operands[0][0] if operands else None
     inner = replace(ctx, role=None, command_stdin=None)
     word_ctx = replace(inner, stdin=ctx.command_stdin or UNKNOWN)
     for child in node.named_children:
@@ -2527,7 +2570,10 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
         walker.visit(child, word_ctx if late else inner, depth + 1)
     op_node = next((c for c in node.children if c.type == operator), None)
     op_start = op_node.start_byte if op_node is not None else node.start_byte
-    display_end = spans[0][1] if spans else node.end_byte
+    display_end = spans[0][1] if spans else (
+        op_node.end_byte if op_node is not None and operator in (">&-", "<&-")
+        else node.end_byte
+    )  # a close shows no word after it (`3>&- 0<x` shows `3>&-`)
     record = Redirect(
         kind="file_redirect",
         descriptor=descriptor,
@@ -2541,8 +2587,9 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
         start=node.start_byte,
         relative=readable and _is_relative_target(operator, target),
     )
-    if len(spans) > 1:
-        walker.operands[id(record)] = _redirect_operands(walker, spans[1:])
+    words = _redirect_operands(walker, operands, spans[0][1]) if operands else []
+    if words:  # an empty list would read as words no command takes (`3>&- 0<x`)
+        walker.operands[id(record)] = words
     walker.layer.redirects.append(record)
     return [record]
 
@@ -2629,7 +2676,8 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
                    for a, b in arguments):
             # `<<E a<CR>b`: one word to bash, two pieces in the tree.
             walker.note_untrusted("here-doc argument the parser split where bash does not")
-        walker.operands[id(record)] = _redirect_operands(walker, arguments)
+        walker.operands[id(record)] = _redirect_operands(
+            walker, arguments, delimiter.end_byte if delimiter else node.start_byte)
     walker.layer.redirects.append(record)
     return [record, *nested]
 

@@ -2553,6 +2553,11 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
         if not _metachar_or_edge(walker.source, b):
             # `</x<CR> y`: the carriage return is part of bash's filename (#82).
             walker.note_untrusted("redirect target the parser ends where bash does not")
+        op = next((c for c in node.children if c.type == operator), None)
+        if op is not None and _skipped_word_before(walker.source, a, op.end_byte):
+            # `> <CR> /x`: the carriage return the grammar skips is bash's target, and
+            # `/x` a word of the command (#84).
+            walker.note_untrusted("redirect target the parser starts where bash does not")
     readable = not missing
     # Words after the target are the command's, expanded before any redirect, so their
     # substitutions read the command's stdin (`: </x >/dev/null "$(bash)"` reads the

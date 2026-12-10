@@ -1899,6 +1899,9 @@ def test_a_descriptor_inside_a_substitution_in_a_target_is_trusted():
         ("cat 3>&-0>&-", "word after a redirect close"),
         # A carriage return the grammar skips before the next descriptor is a word to bash.
         ("{ :; } 3>&1 \r 0</dev/null", "redirect operand the parser split"),
+        # Between the operator and the target, the skipped character is bash's target.
+        ("{ :; } > \r /dev/null 0</dev/null", "redirect target the parser starts"),
+        ("cat > \r /dev/null", "redirect target the parser starts"),
         ("{ :; } 3>&1 \v 0</dev/null", "redirect operand the parser split"),
         ("{ :; } 3>&1 \f 0</dev/null", "redirect operand the parser split"),
         ("{ :; } 3>&1 \\  0</dev/null", "redirect operand the parser split"),

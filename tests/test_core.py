@@ -872,6 +872,16 @@ def test_a_word_split_by_a_line_continuation_is_one_word():
         walked = bashwalker.walk(line)
         assert [(a.name, a.value.text) for a in walked.assignments] == records, line
         assert list(walked.invocations[0].assignments) == walked.assignments
+    # A command word joined across a continuation always gives a command: A stays a
+    # prefix of `echo`.
+    walked = bashwalker.walk("A=1 ec\\\nho")
+    assert [(a.name, a.role) for a in walked.assignments] == [("A", "prefix")]
+    # A descriptor split by a continuation is one descriptor (`12`), not a word.
+    for line, fd in (("cat </dev/null 1\\\n2>/dev/null", "12"), ("cat 1\\\n2>/x", "12"),
+                     ("cat \\\n2>/x", "2")):
+        walked = bashwalker.walk(line)
+        assert [w.text for w in walked.invocations[0].words] == ["cat"], line
+        assert walked.redirects[-1].descriptor == fd, line
     # An option split by a continuation is still read: `-px` only displays.
     assert bashwalker.walk("declare -p\\\nx A=1").assignments == []
     # Controls: a quoted newline is part of the word, not a continuation; an escaped

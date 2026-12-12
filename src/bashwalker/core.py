@@ -32,6 +32,7 @@ that has already run other lines, they do not hold.
 
 from __future__ import annotations
 
+import bisect
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
@@ -936,6 +937,19 @@ def _touch(source: bytes, end: int, start: int) -> bool:
     )
 
 
+def _uncontinued(text: str) -> str:
+    """``text`` without its line continuations, for a span that holds only ones bash
+    removes (the walker joined its pieces across them, ``_touch``)."""
+    return text.replace("\\\n", "")
+
+
+def _reads_as_written(word: Word) -> bool:
+    """Whether bash reads ``word`` as its text: it is literal, or only a removed line
+    continuation keeps it from being so (`ec\\<newline>ho`, #55). The word itself stays
+    non-literal; this is for checks that only need to know what it says."""
+    return word.literal or lex_word(word.source)[1] == {"line continuation"}
+
+
 def _heredoc_runs(source: bytes) -> list[tuple[int, int]]:
     """Every run of exactly two ``<`` in the text: what bash reads as a here-doc
     operator wherever ``<<`` is an operator at all."""
@@ -1377,12 +1391,23 @@ class Walker:
     # Descriptor written right before a redirect operator that the tree did not attach
     # (`cat 0>&-` parses as the argument `0` and the redirect `>&-`).
     def adjacent_token(self, start: int) -> tuple[int, str] | None:
-        i = start
-        while i > 0 and self.source[i - 1] not in b" \t\n;&|()<>":
-            i -= 1
+        """The token written right before ``start`` and its text as bash reads it: a line
+        continuation inside it is removed (`1\\<newline>2>x` is descriptor 12, #55)."""
+        source, i = self.source, start
+        while i > 0:
+            if source[i - 1] == 0x0A and i > 1 and source[i - 2] == 0x5C and not _escaped(
+                source, i - 2
+            ):
+                i -= 2
+            elif source[i - 1] not in b" \t\n;&|()<>":
+                i -= 1
+            else:
+                break
+        while source[i : i + 2] == b"\\\n" and i < start:
+            i += 2  # a continuation before the token joins it to nothing
         if i == start:
             return None
-        return i, self.span(i, start)
+        return i, _uncontinued(self.span(i, start))
 
     def in_heredoc_run(self, start: int) -> bool:
         """True when ``start`` is inside a ``<<`` run with no descriptor in
@@ -2164,8 +2189,19 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
             token = walker.adjacent_token(r.start_byte)
             if token is not None and _is_descriptor_token(token[1]):
                 fd_tokens.add((token[0], r.start_byte))
-    fd_words = [w for w in word_nodes if (w.start_byte, w.end_byte) in fd_tokens]
-    word_nodes = [w for w in word_nodes if (w.start_byte, w.end_byte) not in fd_tokens]
+    # A token may be several nodes the grammar split at a line continuation (`1\<newline>2>x`,
+    # #55): every node inside its span is part of it. Nothing else lies there.
+    # The tokens end at distinct redirects and do not overlap, so one bisect finds the
+    # only token a node may lie in (Rule 5).
+    fd_spans = sorted(fd_tokens)
+    fd_starts = [start for start, _ in fd_spans]
+
+    def in_fd_token(w) -> bool:
+        k = bisect.bisect_right(fd_starts, w.start_byte) - 1
+        return k >= 0 and w.end_byte <= fd_spans[k][1]
+
+    fd_words = [w for w in word_nodes if in_fd_token(w)]
+    word_nodes = [w for w in word_nodes if not in_fd_token(w)]
 
     # With no command word (`PATH=x >/dev/null`) the assignment is not a one-command
     # prefix: bash keeps it in the shell, so it is standalone.
@@ -2266,7 +2302,7 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
         words.append(make_word(walker.span(start, end)))
     if kind == "command" and not has_name:
         words.insert(0, Word(text="", literal=False, source=""))
-    if kind == "command" and prefix and has_name and not any(w.literal for w in words):
+    if kind == "command" and prefix and has_name and not any(map(_reads_as_written, words)):
         # Words that are all non-literal may expand to nothing (`PATH=x $(true)`, `"$@"`,
         # a glob under nullglob): bash then runs no command and keeps the assignment in
         # the shell. A literal word always gives a command name, so only then is a
@@ -2384,9 +2420,7 @@ def _displays_only(words: list[Word], declarer: int) -> bool:
     if words[declarer].text not in NAMEREF_BUILTINS:
         return False
     for word in words[declarer + 1 :]:
-        if not word.literal and lex_word(word.source)[1] != {"line continuation"}:
-            # Only a removed line continuation still reads as written (`-p\<newline>x`
-            # is `-px`, #55); the word stays non-literal.
+        if not _reads_as_written(word):  # `-p\<newline>x` is `-px` (#55)
             return False
         if word.text == "--" or not word.text.startswith(("-", "+")):
             return False  # options end here (`declare PATH=/x -p` assigns)
@@ -2549,7 +2583,9 @@ def _redirect_operands(walker: Walker, spans, floor: int) -> list[tuple[int, int
         if not _metachar_or_edge(source, a - 1):
             # `</x<CR>0>y`: bash reads `/x<CR>0` as one word, the grammar two.
             walker.note_untrusted("redirect operand the parser split where bash does not")
-        if source[b : b + 1] in (b"<", b">") and _is_descriptor_token(walker.span(a, b)):
+        if source[b : b + 1] in (b"<", b">") and _is_descriptor_token(
+            _uncontinued(walker.span(a, b))
+        ):
             if _skipped_word_before(source, a, floor):
                 walker.note_untrusted("redirect operand the parser split where bash does not")
             floor = b

@@ -183,10 +183,23 @@ class Word:
 
 @dataclass(frozen=True)
 class Assignment:
-    """One ``variable_assignment`` node. ``role`` is ``prefix`` (``VAR=x cmd``),
-    ``declaration`` (inside ``export``/``declare``/…) or ``standalone``. An assignment
-    before a command is ``prefix`` only when the command has a literal word; before words
-    that may all expand to nothing (``VAR=x $(true)``) it is ``standalone``."""
+    """One variable the line writes through shell syntax. ``role`` is one of:
+
+    - ``prefix`` (``VAR=x cmd``), ``declaration`` (inside ``export``/``declare``/…) or
+      ``standalone``: one ``variable_assignment`` node. An assignment before a command
+      is ``prefix`` only when the command has a literal word; before words that may all
+      expand to nothing (``VAR=x $(true)``) it is ``standalone``;
+    - ``loop``: the name of a ``for`` or ``select`` loop, which bash assigns on each pass
+      (``for NAME in …``), and ``REPLY``, which ``select`` also assigns;
+    - ``default``: the name in ``${name=word}`` or ``${name:=word}`` (an array element's
+      too, ``${a[i]:=word}``), which bash assigns when the variable is unset (or, with
+      ``:``, empty), wherever the expansion is: in any word, quoted or not, nested in
+      another expansion or in a here-doc body that expands (#90).
+
+    ``value`` is None for ``loop`` and ``default``: the value is not one word of the line.
+    A write whose name the walker cannot read (``${!x:=y}``), or a ``${name:=word}`` the
+    grammar does not parse as an expansion, makes the tree untrusted instead. Writes a
+    command makes by its meaning (``read X``, ``printf -v X``) are the caller's to judge."""
 
     name: str
     value: Word | None
@@ -1271,6 +1284,15 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
             if name is None or not _IDENTIFIER.fullmatch(name.text):
                 note("assignment to a name that is not a bash identifier")
     single, quoted = _masks(root, len(source))
+    # Text bash does not expand beyond single quotes: comments and quoted here-doc bodies.
+    unexpanded = bytearray(single)
+    expansions = set()
+    for node in _iter_nodes(root):
+        if node.type == "expansion":
+            expansions.add(node.start_byte)
+        elif node.type == "comment" or (node.type == "heredoc_body" and _quoted_heredoc(node)):
+            width = node.end_byte - node.start_byte
+            unexpanded[node.start_byte : node.end_byte] = b"\x01" * width
     lines: dict[int, int] = {}
     for start, _ in _heredoc_runs(source):
         if quoted[start] or _escaped(source, start):
@@ -1293,6 +1315,15 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
         elif pair == b"${" and not single[i]:
             if source[i + 2 : i + 3] in (b" ", b"\t", b"\n", b"|"):
                 note("bash 5.3 ${ } substitution")
+            elif (
+                i not in expansions
+                and not unexpanded[i]
+                and not _escaped(source, i)
+                and _default_target(source, i) is not None
+            ):
+                # `[[ a =~ ${X:=y} ]]`: the grammar reads the regex as text, bash expands
+                # it and assigns X; the walk only sees writes in expansion nodes (#90).
+                note("${name:=word} the parser did not read as an expansion")
     return tuple(found)
 
 
@@ -2014,9 +2045,66 @@ def _values(node: tree_sitter.Node, role: str) -> list[tuple[tree_sitter.Node, s
 
 
 def _for(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
-    """`for`/`select`: the words of its list, then the loop as any compound command."""
+    """`for`/`select`: the variable it assigns, the words of its list, then the loop as
+    any compound command."""
+    variable = node.child_by_field_name("variable")
+    if variable is not None:
+        if not _IDENTIFIER.fullmatch(variable.text):
+            # bash refuses the loop (`for 1x in a`); the grammar takes any word characters.
+            walker.note_untrusted("assignment to a name that is not a bash identifier")
+        names = [walker.text(variable)]
+        if node.children and node.children[0].type == "select":
+            names.append("REPLY")  # the line the user typed
+        for name in names:
+            walker.layer.assignments.append(Assignment(name=name, value=None, role="loop"))
     _publish(walker, _values(node, "for_word"))
     _children(walker, node, ctx, depth, bound)
+
+
+def _expansion(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
+    """`${…}`: the variable it assigns if it is `${name=word}` or `${name:=word}`."""
+    written = _default_target(walker.source, node.start_byte, node.end_byte)
+    if written == INDIRECT:
+        walker.note_untrusted("${!name:=word}, which assigns a variable the walker cannot name")
+    elif written is not None:
+        walker.layer.assignments.append(Assignment(name=written, value=None, role="default"))
+    _children(walker, node, ctx, depth, bound)
+
+
+INDIRECT = "!"  # `_default_target`: an assignment through a name the walker cannot read
+_NAME_AT = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _default_target(source: bytes, start: int, end: int | None = None) -> str | None:
+    """The variable a `${…}` starting at ``start`` assigns, as bash reads it: the name in
+    `${name=word}`, `${name:=word}` or the same with a subscript, ``INDIRECT`` for
+    `${!name:=word}`, else None. A subscript whose `]` is not found before ``end`` counts
+    as assigning, the worst case."""
+    end = len(source) if end is None else end
+    i = start + 2
+    indirect = source[i : i + 1] == b"!"
+    if indirect:
+        i += 1
+    name = _NAME_AT.match(source, i, end)
+    if name is None:
+        return None  # `${#x}`, `${1}`, `${@}`: bash assigns none of these this way
+    i = name.end()
+    if source[i : i + 1] == b"[":
+        level = 0
+        while i < end:
+            if source[i] == 0x5B:  # [
+                level += 1
+            elif source[i] == 0x5D:  # ]
+                level -= 1
+                if level == 0:
+                    break
+            i += 1
+        else:
+            return INDIRECT if indirect else name.group().decode()
+        i += 1
+    if not (source[i : i + 1] == b"=" or source[i : i + 2] == b":="):
+        return None
+    return INDIRECT if indirect else name.group().decode()
 
 
 def _case(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
@@ -2723,6 +2811,7 @@ HANDLERS.update(
         "unset_command": _simple,
         "variable_assignment": _assignment,
         "for_statement": _for,
+        "expansion": _expansion,
         "case_statement": _case,
         "case_item": _case_item,
         "array": _array,

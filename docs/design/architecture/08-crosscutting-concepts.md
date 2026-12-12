@@ -209,6 +209,15 @@ guard may block only pushes to protected branches. The same facts serve both (AD
 `may_rewire_stdin()` are facts too: what runs, and whether it can change the shell's own
 stdin.
 
+`Walk.assignments` holds every variable the line writes through shell syntax, so a caller
+can refuse a write to a name it protects: a `variable_assignment` (`prefix`, `declaration`,
+`standalone`), the name of a `for` or `select` loop and `select`'s `REPLY` (`loop`), and the
+name in `${name=word}` or `${name:=word}` in any word (`default`), with no value for the
+last two (#90). A write whose name the walker cannot read (`${!x:=y}`, a `${name:=word}` in
+a `=~` regex, which the grammar reads as text) makes the tree untrusted. Writes a command
+makes by its meaning (`read X`, `printf -v X`, `mapfile`, `getopts`) are the caller's to
+judge from the command's words.
+
 ## 8.7 Errors never quote the input
 
 `ParseRefused` carries fixed text only. The input may hold secrets or terminal control

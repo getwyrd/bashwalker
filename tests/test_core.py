@@ -353,6 +353,56 @@ def test_rule1_assignment_to_an_identifier_is_trusted(command):
     assert NOT_IDENTIFIER not in bashwalker.walk(command).untrusted, command
 
 
+@pytest.mark.parametrize("command, writes", [
+    # The lines of #90: bash assigns each name, though no `variable_assignment` node does.
+    ("for SUDO_PROMPT in x; do :; done", [("SUDO_PROMPT", "loop")]),
+    ("for SUDO_PROMPT; do :; done", [("SUDO_PROMPT", "loop")]),  # the positional params
+    ("select SUDO_PROMPT in x; do :; done", [("SUDO_PROMPT", "loop"), ("REPLY", "loop")]),
+    ("echo ${SUDO_ASKPASS=/x}", [("SUDO_ASKPASS", "default")]),
+    ("echo ${SUDO_ASKPASS:=/x}", [("SUDO_ASKPASS", "default")]),
+    # In any word, quoted or not, nested, as an element of an array, in a here-doc body
+    # that expands, in a redirect target, a for list, a function, a substitution.
+    ('echo "${A:=y}"', [("A", "default")]),
+    ("echo ${A:-${B:=z}}", [("B", "default")]),
+    ("echo ${A:=${B=z}}", [("A", "default"), ("B", "default")]),
+    ("echo ${A[1]:=q}", [("A", "default")]),
+    ("cat <<E\n${A:=y}\nE", [("A", "default")]),
+    ("echo >${A:=f}", [("A", "default")]),
+    ("for i in ${A:=y}; do :; done", [("i", "loop"), ("A", "default")]),
+    ("f() { : ${A:=y}; }", [("A", "default")]),
+    ("echo $(: ${A=y})", [("A", "default")]),
+    ("case ${A:=y} in a) ;; esac", [("A", "default")]),
+    ("X=1 cmd ${A:=2}", [("X", "prefix"), ("A", "default")]),
+    ("declare -p ${A:=y}", [("A", "default")]),  # displays only, but the word assigns
+    # Expansions that assign nothing, and text bash does not expand.
+    ("echo ${A-x} ${A:-x} ${A:+x} ${A?} ${A//=/y} ${A/#=/y} ${#A} ${A}", []),
+    ("echo '${A:=y}' $'${A:=y}' \\${A:=y} \"\\${A:=y}\" # ${A:=y}", []),
+    ("cat <<'E'\n${A:=y}\nE", []),
+])
+def test_writes_through_loops_and_default_expansions_are_reported(command, writes):
+    """#90: a variable the line writes through shell syntax is an assignment, so a caller
+    that refuses writes to a protected name sees it."""
+    walked = bashwalker.walk(command)
+    assert [(a.name, a.role) for a in walked.assignments] == writes, command
+    assert all(a.value is None for a in walked.assignments if a.role in ("loop", "default"))
+    assert not walked.untrusted, (command, walked.untrusted)
+
+
+@pytest.mark.parametrize("command, feature", [
+    # The grammar reads a `=~` regex as text; bash expands it and assigns A.
+    ("[[ a =~ ${A:=y} ]]", "${name:=word} the parser did not read as an expansion"),
+    ("[[ a =~ x${A[1]=y} ]]", "${name:=word} the parser did not read as an expansion"),
+    # A name the walker cannot read.
+    ("echo ${!A:=y}", "${!name:=word}, which assigns a variable the walker cannot name"),
+    ("for 1x in a; do :; done", NOT_IDENTIFIER),  # bash refuses the loop
+    # Names whose write changes how bash runs or reads later code, set in these ways too.
+    ("for PS4 in x; do :; done", "a variable bash runs as code (PS4, PROMPT_COMMAND, …) is set"),
+    ("echo ${PROMPT_COMMAND:=id}", "a variable bash runs as code (PS4, PROMPT_COMMAND, …) is set"),
+])
+def test_writes_the_walker_cannot_name_are_untrusted(command, feature):
+    assert feature in bashwalker.walk(command).untrusted, command
+
+
 def test_rule1_quoted_text_is_trusted():
     for command in (
         "echo '?(a)' \"*(b)\" \\@\\(c\\)",

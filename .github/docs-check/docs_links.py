@@ -323,7 +323,8 @@ def repo_paths(dest: str, source: str | None, depth: int) -> list[str] | None:
     m = re.match(re.escape(source) + r"/(?:blob|tree)/([^#?]*)", dest)
     if not m:
         return None
-    parts = m.group(1).rstrip("/").split("/")
+    # The link as rendered: a backslash escape (`release\+1`) is not part of the ref.
+    parts = ESCAPE_RE.sub(r"\1", m.group(1)).rstrip("/").split("/")
     if len(parts) < 2 or not parts[0]:
         return None
     # A split whose ref is not a valid git ref cannot be what the link means. A component

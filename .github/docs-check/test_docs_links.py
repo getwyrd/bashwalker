@@ -255,8 +255,12 @@ class PypiReadme(DocsLinks):
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn("README.md:1: broken link:", result.stdout)
         # A component inside the ref may end with `.`; only the whole ref may not.
-        ok = f"{REPO}/blob/release./0.1/README.md"
-        self.assertEqual(self.readme(f"See [g]({ok}).\n").returncode, 0)
+        # A Markdown escape is undone first: the ref is `release+1`, which is valid.
+        for ok in [f"{REPO}/blob/release./0.1/README.md", f"{REPO}/blob/release\\+1/README.md",
+                   f"{REPO}/blob/main/rel\\+1/README.md"]:
+            with self.subTest(ok=ok):
+                result = self.readme(f"See [g]({ok}).\n")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_a_very_long_repository_link_is_checked_quickly(self) -> None:
         dest = f"{REPO}/blob/main/" + "a/" * 200_000 + "x.md"

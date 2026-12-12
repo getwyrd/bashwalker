@@ -1673,6 +1673,19 @@ def test_rule5_limits_are_the_callers():
     assert len(bashwalker.walk("a; b; c").invocations) == 3
 
 
+@pytest.mark.parametrize(
+    "line",
+    ["a", "a; b; c", "echo $(cat <x) >y", "for i in 1 2; do bash -c 'echo $i'; done"],
+)
+def test_rule5_walk_reports_the_work_it_used(line):
+    # #91: a caller sharing one budget across nested walks needs each walk's count.
+    work = bashwalker.walk(line).work
+    assert work > 0
+    assert bashwalker.walk(line, bashwalker.Limits(max_work=work)).work == work
+    with pytest.raises(bashwalker.ParseRefused, match="work budget exceeded"):
+        bashwalker.walk(line, bashwalker.Limits(max_work=work - 1))
+
+
 def test_rule5_prefix_reclassification_is_linear(monkeypatch):
     # #76: a command whose words may expand to nothing (`a=1 $e`) makes its prefixes
     # standalone. That must touch only its own records, not the walk's whole list, or a

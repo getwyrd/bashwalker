@@ -183,7 +183,7 @@ class Word:
 
 @dataclass(frozen=True)
 class Assignment:
-    """One variable the line writes through shell syntax. ``role`` is one of:
+    """One variable the line names for writing in shell syntax. ``role`` is one of:
 
     - ``prefix`` (``VAR=x cmd``), ``declaration`` (inside ``export``/``declare``/…) or
       ``standalone``: one ``variable_assignment`` node. An assignment before a command
@@ -199,7 +199,9 @@ class Assignment:
     ``value`` is None for ``loop`` and ``default``: the value is not one word of the line.
     A write whose name the walker cannot read (``${!x:=y}``), or a ``${name:=word}`` the
     grammar does not parse as an expansion, makes the tree untrusted instead. Writes a
-    command makes by its meaning (``read X``, ``printf -v X``) are the caller's to judge."""
+    command makes by its meaning (``read X``, ``printf -v X``) are the caller's to judge,
+    and variables bash sets itself (``BASH_REMATCH`` after ``=~``, ``PIPESTATUS``, ``_``)
+    are not reported."""
 
     name: str
     value: Word | None
@@ -1167,6 +1169,35 @@ def _misplaced_heredoc(redirect: tree_sitter.Node, source: bytes) -> str | None:
     return None
 
 
+def _single_quoted_spans(text: bytes) -> list[tuple[int, int]]:
+    """The `'…'` and `$'…'` spans in a text node the grammar does not split into quotes
+    (a `=~` regex), outside double quotes and escapes. An unclosed one is left out, so
+    its text counts as expanded, the worst case."""
+    spans = []
+    i, n, double = 0, len(text), False
+    while i < n:
+        c = text[i : i + 1]
+        if c == b"\\":
+            i += 2
+        elif double:
+            double = c != b'"'
+            i += 1
+        elif c == b'"':
+            double, i = True, i + 1
+        elif c == b"'" or text[i : i + 2] == b"$'":
+            ansi = c == b"$"
+            j = i + 1 + ansi
+            while j < n and text[j : j + 1] != b"'":
+                j += 2 if ansi and text[j : j + 1] == b"\\" else 1
+            if j >= n:
+                break
+            spans.append((i, j + 1))
+            i = j + 1
+        else:
+            i += 1
+    return spans
+
+
 def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]:
     """Rule 1. The features that make the tree untrusted (empty means trusted)."""
     root = tree.root_node
@@ -1284,7 +1315,8 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
             if name is None or not _IDENTIFIER.fullmatch(name.text):
                 note("assignment to a name that is not a bash identifier")
     single, quoted = _masks(root, len(source))
-    # Text bash does not expand beyond single quotes: comments and quoted here-doc bodies.
+    # Text bash does not expand beyond single quotes: comments, quoted here-doc bodies,
+    # and the quoted parts of a `=~` regex, which the grammar keeps as one text node.
     unexpanded = bytearray(single)
     expansions = set()
     for node in _iter_nodes(root):
@@ -1293,6 +1325,13 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
         elif node.type == "comment" or (node.type == "heredoc_body" and _quoted_heredoc(node)):
             width = node.end_byte - node.start_byte
             unexpanded[node.start_byte : node.end_byte] = b"\x01" * width
+        elif node.type == "regex":
+            for begin, stop in _single_quoted_spans(node.text):
+                unexpanded[node.start_byte + begin : node.start_byte + stop] = (
+                    b"\x01" * (stop - begin)
+                )
+    unread = "${name:=word} the parser did not read as an expansion"
+    brackets = _bracket_pairs(source) if b"${" in source else {}
     lines: dict[int, int] = {}
     for start, _ in _heredoc_runs(source):
         if quoted[start] or _escaped(source, start):
@@ -1316,14 +1355,15 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
             if source[i + 2 : i + 3] in (b" ", b"\t", b"\n", b"|"):
                 note("bash 5.3 ${ } substitution")
             elif (
-                i not in expansions
+                unread not in found
+                and i not in expansions
                 and not unexpanded[i]
                 and not _escaped(source, i)
-                and _default_target(source, i) is not None
+                and _default_target(source, i, brackets) is not None
             ):
                 # `[[ a =~ ${X:=y} ]]`: the grammar reads the regex as text, bash expands
                 # it and assigns X; the walk only sees writes in expansion nodes (#90).
-                note("${name:=word} the parser did not read as an expansion")
+                note(unread)
     return tuple(found)
 
 
@@ -2063,7 +2103,7 @@ def _for(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
 
 def _expansion(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
     """`${…}`: the variable it assigns if it is `${name=word}` or `${name:=word}`."""
-    written = _default_target(walker.source, node.start_byte, node.end_byte)
+    written = _expansion_target(walker.source, node)
     if written == INDIRECT:
         walker.note_untrusted("${!name:=word}, which assigns a variable the walker cannot name")
     elif written is not None:
@@ -2071,38 +2111,70 @@ def _expansion(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) ->
     _children(walker, node, ctx, depth, bound)
 
 
-INDIRECT = "!"  # `_default_target`: an assignment through a name the walker cannot read
+INDIRECT = "!"  # an assignment through a name the walker cannot read (`${!x:=y}`)
 _NAME_AT = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*")
+_MAY_ASSIGN = re.compile(rb"\$\{!?[A-Za-z_][A-Za-z0-9_]*(?:\[|:?=)")
 
 
-def _default_target(source: bytes, start: int, end: int | None = None) -> str | None:
-    """The variable a `${…}` starting at ``start`` assigns, as bash reads it: the name in
-    `${name=word}`, `${name:=word}` or the same with a subscript, ``INDIRECT`` for
-    `${!name:=word}`, else None. A subscript whose `]` is not found before ``end`` counts
-    as assigning, the worst case."""
-    end = len(source) if end is None else end
+def _assigns_at(source: bytes, i: int) -> bool:
+    return source[i : i + 1] == b"=" or source[i : i + 2] == b":="
+
+
+def _expansion_target(source: bytes, node: tree_sitter.Node) -> str | None:
+    """The variable an `expansion` node assigns, read from the tree: the name before a
+    `=` or `:=` that follows the name or its subscript, ``INDIRECT`` after `${!`, else
+    None. The subscript node ends the name, so a quoted `]` in a key is no end
+    (`${a["]"]:=x}`). A node of another shape that may assign gives ``INDIRECT``."""
+    kids = node.children
+    k = 1  # after `${`
+    indirect = len(kids) > k and kids[k].type == "!"
+    k += indirect
+    target = kids[k] if len(kids) > k else None
+    name = None
+    if target is not None and target.type == "variable_name":
+        name = target
+    elif target is not None and target.type == "subscript":
+        name = target.child_by_field_name("name")
+        name = name if name is not None and name.type == "variable_name" else None
+    if name is None:
+        # Not a name the tree shows (`${#x}`, `${1}`, `${@}` assign nothing); one the text
+        # still spells is not proven either way.
+        return INDIRECT if _MAY_ASSIGN.match(source, node.start_byte) else None
+    if not _assigns_at(source, target.end_byte):
+        return None
+    return INDIRECT if indirect else name.text.decode("utf-8", "surrogatepass")
+
+
+def _bracket_pairs(source: bytes) -> dict[int, int]:
+    """Each `[` in ``source`` and the `]` that closes it, in one pass (Rule 5); a `[`
+    that is never closed is left out."""
+    pairs: dict[int, int] = {}
+    stack: list[int] = []
+    for i, byte in enumerate(source):
+        if byte == 0x5B:  # [
+            stack.append(i)
+        elif byte == 0x5D and stack:  # ]
+            pairs[stack.pop()] = i
+    return pairs
+
+
+def _default_target(source: bytes, start: int, brackets: dict[int, int]) -> str | None:
+    """Read from the text, where the tree shows no expansion: the variable a `${…}`
+    starting at ``start`` assigns, as for ``_expansion_target``. ``brackets`` is
+    ``_bracket_pairs(source)``; a subscript that is never closed counts as assigning, the
+    worst case."""
     i = start + 2
     indirect = source[i : i + 1] == b"!"
-    if indirect:
-        i += 1
-    name = _NAME_AT.match(source, i, end)
+    name = _NAME_AT.match(source, i + indirect)
     if name is None:
         return None  # `${#x}`, `${1}`, `${@}`: bash assigns none of these this way
     i = name.end()
     if source[i : i + 1] == b"[":
-        level = 0
-        while i < end:
-            if source[i] == 0x5B:  # [
-                level += 1
-            elif source[i] == 0x5D:  # ]
-                level -= 1
-                if level == 0:
-                    break
-            i += 1
-        else:
+        close = brackets.get(i)
+        if close is None:
             return INDIRECT if indirect else name.group().decode()
-        i += 1
-    if not (source[i : i + 1] == b"=" or source[i : i + 2] == b":="):
+        i = close + 1
+    if not _assigns_at(source, i):
         return None
     return INDIRECT if indirect else name.group().decode()
 

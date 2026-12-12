@@ -378,6 +378,13 @@ def test_rule1_assignment_to_an_identifier_is_trusted(command):
     ("echo ${A-x} ${A:-x} ${A:+x} ${A?} ${A//=/y} ${A/#=/y} ${#A} ${A}", []),
     ("echo '${A:=y}' $'${A:=y}' \\${A:=y} \"\\${A:=y}\" # ${A:=y}", []),
     ("cat <<'E'\n${A:=y}\nE", []),
+    # A regex's quoted parts are not expanded, though the grammar keeps them in one node.
+    ("[[ a =~ '${A:=y}' ]]", []),
+    ("[[ a =~ x$'${A:=y}' ]]", []),
+    ("[[ a =~ \"'\"x'${A:=y}' ]]", []),
+    ("[[ a =~ ${A[1]} ]]", []),
+    ('[[ a =~ "${A:=y}" ]]', [("A", "default")]),  # parsed as a string with an expansion
+    ("[[ a =~ \"'\"${A:=y} ]]", [("A", "default")]),  # a quoted `'` opens no quote
 ])
 def test_writes_through_loops_and_default_expansions_are_reported(command, writes):
     """#90: a variable the line writes through shell syntax is an assignment, so a caller
@@ -392,6 +399,7 @@ def test_writes_through_loops_and_default_expansions_are_reported(command, write
     # The grammar reads a `=~` regex as text; bash expands it and assigns A.
     ("[[ a =~ ${A:=y} ]]", "${name:=word} the parser did not read as an expansion"),
     ("[[ a =~ x${A[1]=y} ]]", "${name:=word} the parser did not read as an expansion"),
+    ("[[ a =~ '${B}'${A:=y} ]]", "${name:=word} the parser did not read as an expansion"),
     # A name the walker cannot read.
     ("echo ${!A:=y}", "${!name:=word}, which assigns a variable the walker cannot name"),
     ("for 1x in a; do :; done", NOT_IDENTIFIER),  # bash refuses the loop
@@ -401,6 +409,24 @@ def test_writes_through_loops_and_default_expansions_are_reported(command, write
 ])
 def test_writes_the_walker_cannot_name_are_untrusted(command, feature):
     assert feature in bashwalker.walk(command).untrusted, command
+
+
+def test_a_quoted_bracket_in_a_key_does_not_end_the_name():
+    # The subscript node ends the name, so the `:=` after a quoted `]` is found and a
+    # quoted `[` hides none. The key is arithmetic on a name, untrusted either way.
+    for line, writes in (('echo ${A["]"]:=x}', [("A", "default")]), ('echo ${A["["]}', [])):
+        assert [(a.name, a.role) for a in bashwalker.walk(line).assignments] == writes, line
+
+
+def test_the_unparsed_default_expansion_scan_is_linear():
+    # Many `${a[` never closed, in text the grammar does not parse as expansions: each is
+    # checked against one bracket map, not by scanning the rest of the line (Rule 5).
+    line = "[[ a =~ " + "${a[" * 2000 + " ]]"
+    start = time.perf_counter()
+    bashwalker.untrusted_features(
+        bashwalker.parse_source(line.encode()), line.encode()
+    )
+    assert time.perf_counter() - start < 1.0
 
 
 def test_rule1_quoted_text_is_trusted():

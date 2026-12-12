@@ -400,6 +400,9 @@ def test_writes_through_loops_and_default_expansions_are_reported(command, write
     ("[[ a =~ ${A:=y} ]]", "${name:=word} the parser did not read as an expansion"),
     ("[[ a =~ x${A[1]=y} ]]", "${name:=word} the parser did not read as an expansion"),
     ("[[ a =~ '${B}'${A:=y} ]]", "${name:=word} the parser did not read as an expansion"),
+    # A key whose `]` may be escaped or quoted: where the subscript ends is not proven.
+    ("[[ a =~ ${A[\\]]:=y} ]]", "${name:=word} the parser did not read as an expansion"),
+    ("[[ a =~ ${A[']']:=y} ]]", "${name:=word} the parser did not read as an expansion"),
     # A name the walker cannot read.
     ("echo ${!A:=y}", "${!name:=word}, which assigns a variable the walker cannot name"),
     ("for 1x in a; do :; done", NOT_IDENTIFIER),  # bash refuses the loop

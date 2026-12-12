@@ -2161,8 +2161,8 @@ def _bracket_pairs(source: bytes) -> dict[int, int]:
 def _default_target(source: bytes, start: int, brackets: dict[int, int]) -> str | None:
     """Read from the text, where the tree shows no expansion: the variable a `${…}`
     starting at ``start`` assigns, as for ``_expansion_target``. ``brackets`` is
-    ``_bracket_pairs(source)``; a subscript that is never closed counts as assigning, the
-    worst case."""
+    ``_bracket_pairs(source)``; a subscript that is never closed, or holds a quote or a
+    backslash, counts as assigning, the worst case."""
     i = start + 2
     indirect = source[i : i + 1] == b"!"
     name = _NAME_AT.match(source, i + indirect)
@@ -2171,7 +2171,9 @@ def _default_target(source: bytes, start: int, brackets: dict[int, int]) -> str 
     i = name.end()
     if source[i : i + 1] == b"[":
         close = brackets.get(i)
-        if close is None:
+        if close is None or any(q in source[i:close] for q in (b"\\", b"'", b'"')):
+            # Never closed, or a key with a quote or escape, which may hold the `]` that
+            # really ends it (`${a[\]]:=x}`): the end is not proven, so it may assign.
             return INDIRECT if indirect else name.group().decode()
         i = close + 1
     if not _assigns_at(source, i):

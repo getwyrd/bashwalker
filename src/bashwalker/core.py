@@ -920,6 +920,22 @@ def _escaped(source: bytes, i: int) -> bool:
     return count % 2 == 1
 
 
+_CONTINUATIONS = re.compile(rb"(?:\\\n)+")
+
+
+def _touch(source: bytes, end: int, start: int) -> bool:
+    """Whether a piece ending at ``end`` and one starting at ``start`` are one bash word:
+    nothing between them, or only line continuations (`al\\<newline>pha` is `alpha`,
+    #55), whose first backslash is not itself escaped. The grammar splits the word there."""
+    if end == start:
+        return True
+    return (
+        end < start
+        and _CONTINUATIONS.fullmatch(source, end, start) is not None
+        and not _escaped(source, end)
+    )
+
+
 def _heredoc_runs(source: bytes) -> list[tuple[int, int]]:
     """Every run of exactly two ``<`` in the text: what bash reads as a here-doc
     operator wherever ``<<`` is an operator at all."""
@@ -1542,7 +1558,7 @@ def _bracket_operators(node: tree_sitter.Node) -> list[tree_sitter.Node]:
 
 
 def _bracket_words(
-    node: tree_sitter.Node, skip: set[int], skipped: list[tuple[int, int]]
+    node: tree_sitter.Node, skip: set[int], skipped: list[tuple[int, int]], source: bytes
 ) -> list[tuple[int, int]] | None:
     """The byte spans of the words bash splits a `[ … ]` test into, from `[` to `]`, or
     None when the tree holds a node the walker does not know there. Tokens in ``skip``
@@ -1569,7 +1585,7 @@ def _bracket_words(
     # Pieces with no space between them are one bash word (`a"b"`), as in `_simple`.
     words: list[list[int]] = []
     for start, end in sorted(pieces):
-        if words and words[-1][1] == start:
+        if words and _touch(source, words[-1][1], start):
             words[-1][1] = end
         else:
             words.append([start, end])
@@ -1615,7 +1631,7 @@ def _test_command(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ())
     for child in node.named_children:
         walker.visit(child, _async(child, ctx), depth + 1)
     skipped: list[tuple[int, int]] = []
-    spans = _bracket_words(node, skip, skipped)
+    spans = _bracket_words(node, skip, skipped, walker.source)
     # Cross-check: between the words (and any loose redirect taken out) there is only
     # blank space, so the words cover the test as bash splits it.
     covered = sorted((spans or []) + skipped)
@@ -1673,7 +1689,8 @@ def _publish(walker: Walker, pieces: list[tuple[tree_sitter.Node, str]]) -> None
     for node, role in sorted(pieces, key=lambda p: p[0].start_byte):
         if node.type == "comment":
             continue
-        if groups and groups[-1][1] == node.start_byte and groups[-1][2] == role:
+        if (groups and _touch(walker.source, groups[-1][1], node.start_byte)
+                and groups[-1][2] == role):
             groups[-1][1] = node.end_byte
         else:
             groups.append([node.start_byte, node.end_byte, role])
@@ -2172,7 +2189,7 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
         # space between them are one bash word (`export S'UDO_PROMPT'=x`).
         operands: list[list] = []
         for child in sorted(word_nodes, key=lambda n: n.start_byte):
-            if operands and operands[-1][-1].end_byte == child.start_byte:
+            if operands and _touch(walker.source, operands[-1][-1].end_byte, child.start_byte):
                 operands[-1].append(child)
             else:
                 operands.append([child])
@@ -2213,7 +2230,7 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
         words.append(make_word(walker.text(keyword)))
     groups: list[list[int]] = []
     for child in sorted(word_nodes + others, key=lambda n: n.start_byte):
-        if groups and groups[-1][1] == child.start_byte:
+        if groups and _touch(walker.source, groups[-1][1], child.start_byte):
             groups[-1][1] = child.end_byte
         else:
             groups.append([child.start_byte, child.end_byte])
@@ -2526,7 +2543,7 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
     # passes `b`). A close (`>&-`) has none.
     spans: list[list[int]] = []
     for t in targets:
-        if spans and spans[-1][1] == t.start_byte:
+        if spans and _touch(walker.source, spans[-1][1], t.start_byte):
             spans[-1][1] = t.end_byte
         else:
             spans.append([t.start_byte, t.end_byte])
@@ -2630,7 +2647,7 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
             # Its words are the command's (`cat <<E x y` runs `cat x y`), as after a file
             # redirect's target; pieces with no space between them are one word (#74).
             if fname == "argument" and not piped:
-                if arguments and arguments[-1][1] == child.start_byte:
+                if arguments and _touch(walker.source, arguments[-1][1], child.start_byte):
                     arguments[-1][1] = child.end_byte
                 else:
                     arguments.append([child.start_byte, child.end_byte])

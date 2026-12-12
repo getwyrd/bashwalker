@@ -843,6 +843,39 @@ def test_prefix_before_words_that_may_expand_to_nothing_is_standalone():
         assert roles(command) == [("PATH", "prefix")], command
 
 
+def test_a_word_split_by_a_line_continuation_is_one_word():
+    """#55: bash removes an unquoted backslash-newline before it splits words, so
+    `al\\<newline>pha` is the one word `alpha`. The grammar splits it in two; the walk
+    joins the pieces back, keeps the source as written, and the word stays non-literal and
+    the tree untrusted, as for any line continuation."""
+    def words(line):
+        return [(w.text, w.source, w.literal) for w in bashwalker.walk(line).invocations[0].words]
+
+    walked = bashwalker.walk("printf '%s\\n' al\\\npha")
+    assert [(w.text, w.source, w.literal) for w in walked.invocations[0].words][2:] == [
+        ("alpha", "al\\\npha", False)
+    ]
+    assert "backslash-newline" in walked.untrusted
+    assert words("echo al\\\n\\\npha") == [("echo", "echo", True),
+                                          ("alpha", "al\\\n\\\npha", False)]
+    assert words("ec\\\nho x")[0] == ("echo", "ec\\\nho", False)  # the command word
+    assert words("echo al\\\\\\\npha")[1] == ("al\\pha", "al\\\\\\\npha", False)
+    assert words("export SUDO_PRO\\\nMPT=x")[1][0] == "SUDO_PROMPT=x"
+    # Controls: a quoted newline is part of the word, not a continuation; an escaped
+    # backslash before a newline leaves the newline to end the command; a continuation
+    # after a blank does not join the words around it.
+    assert words("printf '%s\\n' 'al\\\npha'")[2] == ("al\\\npha", "'al\\\npha'", True)
+    walked = bashwalker.walk("echo al\\\\\npha")
+    assert [[w.text for w in i.words] for i in walked.invocations] == [["echo", "al\\"], ["pha"]]
+    assert words("echo a\\\n b") == [("echo", "echo", True), ("a", "a", True), ("b", "b", True)]
+    # Also where the walk publishes words outside simple commands.
+    walked = bashwalker.walk("for i in al\\\npha; do :; done")
+    assert [(c.role, c.word.text) for c in walked.construct_words] == [("for_word", "alpha")]
+    walked = bashwalker.walk("cat <a\\\nb")
+    assert [r.target.text for r in walked.redirects] == ["ab"]
+    assert [w.text for w in walked.invocations[0].words] == ["cat"]
+
+
 def test_rule3_literal_flag():
     def second_word(command):
         return bashwalker.walk(command).invocations[-1].words[1]

@@ -378,6 +378,7 @@ def test_rule1_assignment_to_an_identifier_is_trusted(command):
     ("echo ${A-x} ${A:-x} ${A:+x} ${A?} ${A//=/y} ${A/#=/y} ${#A} ${A}", []),
     ("echo '${A:=y}' $'${A:=y}' \\${A:=y} \"\\${A:=y}\" # ${A:=y}", []),
     ("cat <<'E'\n${A:=y}\nE", []),
+    ("cat <<'${A:=y}'\nx\n${A:=y}\n", []),  # a delimiter is never expanded
     # A regex's quoted parts are not expanded, though the grammar keeps them in one node.
     ("[[ a =~ '${A:=y}' ]]", []),
     ("[[ a =~ x$'${A:=y}' ]]", []),

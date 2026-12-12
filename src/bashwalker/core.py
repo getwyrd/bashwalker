@@ -1316,13 +1316,16 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
                 note("assignment to a name that is not a bash identifier")
     single, quoted = _masks(root, len(source))
     # Text bash does not expand beyond single quotes: comments, quoted here-doc bodies,
-    # and the quoted parts of a `=~` regex, which the grammar keeps as one text node.
+    # here-doc delimiters (only quotes are removed from them), and the quoted parts of a
+    # `=~` regex, which the grammar keeps as one text node.
     unexpanded = bytearray(single)
     expansions = set()
     for node in _iter_nodes(root):
         if node.type == "expansion":
             expansions.add(node.start_byte)
-        elif node.type == "comment" or (node.type == "heredoc_body" and _quoted_heredoc(node)):
+        elif node.type in ("comment", "heredoc_start", "heredoc_end") or (
+            node.type == "heredoc_body" and _quoted_heredoc(node)
+        ):
             width = node.end_byte - node.start_byte
             unexpanded[node.start_byte : node.end_byte] = b"\x01" * width
         elif node.type == "regex":

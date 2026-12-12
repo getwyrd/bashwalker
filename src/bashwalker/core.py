@@ -2195,23 +2195,36 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
                 operands[-1].append(child)
             else:
                 operands.append([child])
-        fragments: set[int] = set()
+        # A `variable_assignment` that is only part of the operand
+        # (`export FOO=x\<newline>y`, #55) recorded a value bash does not assign: the whole
+        # operand's record takes its place in both lists, so the writes keep their order.
+        swap: dict[int, Assignment | None] = {}  # id(fragment) -> its replacement
         for pieces in operands:
             if len(pieces) == 1 and pieces[0].type == "variable_assignment":
                 continue
-            # A `variable_assignment` that is only part of the operand
-            # (`export FOO=x\<newline>y`, #55) recorded a value bash does not assign: the
-            # whole operand's record replaces it.
-            fragments.update(id(records_of[p.id]) for p in pieces if p.id in records_of)
+            parts = [records_of[p.id] for p in pieces if p.id in records_of]
+            added = len(assignments)
             _declaration_operand(
                 walker, walker.span(pieces[0].start_byte, pieces[-1].end_byte), assignments
             )
-        if fragments:
-            # Only this command's part of the walk's list is read (Rule 5, #76); a
+            if parts:
+                record = None
+                if len(assignments) > added:
+                    record = assignments.pop()
+                    if walker.layer.assignments.pop() is not record:
+                        raise ParseRefused("an assignment record moved in the walk's list")
+                for k, part in enumerate(parts):
+                    swap[id(part)] = record if k == 0 else None
+        if swap:
+            # One pass over this command's part of the walk's list (Rule 5, #76); a
             # declaration has no prefix records whose places `prefix_at` keeps.
-            assignments[:] = [a for a in assignments if id(a) not in fragments]
+            def swapped(records: list) -> list:
+                out = [swap[id(a)] if id(a) in swap else a for a in records]
+                return [a for a in out if a is not None]
+
+            assignments[:] = swapped(assignments)
             layer = walker.layer.assignments
-            layer[own_from:] = [a for a in layer[own_from:] if id(a) not in fragments]
+            layer[own_from:] = swapped(layer[own_from:])
     for child in others + unread + [w for w in fd_words if w.is_named]:
         walker.visit(child, ctx, depth + 1)
     # bash performs redirects left to right and expands each just before, so a

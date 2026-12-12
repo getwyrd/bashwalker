@@ -37,7 +37,8 @@ Every tracked `.md` file (`git ls-files`) is scanned with this rule, applied in 
    followed by `/blob/<ref>/<path>` or `/tree/<ref>/<path>`) must name a tracked file or
    a directory that holds one, as a relative link must. A ref may hold slashes
    (`release/0.1`), so the link passes if any split of it into a ref and a path names
-   one. The readme path is normalized first (`./README.md` is `README.md`).
+   one; a split whose ref `git check-ref-format` would refuse (`main/generated.lock`) is
+   not tried. The readme path is normalized first (`./README.md` is `README.md`).
 
 Known gaps (by design, not bugs):
 - indented (4-space) code blocks are not recognized, so a link inside one is checked;
@@ -49,7 +50,8 @@ Known gaps (by design, not bugs):
 - `#fragment` anchors are not checked against headings;
 - a repository link in the PyPI readme whose path is missing still passes if a split
   that moves its leading directories into the ref names a tracked path (`/blob/main/sub/
-  README.md` with only `README.md` tracked), since the ref's own slashes are not known;
+  README.md` with only `README.md` tracked), since the ref's own slashes are not known,
+  unless that ref would not be a valid git ref;
 - anything else CommonMark does that the rule above does not.
 
 Exit status: 0 = every relative link resolves, 1 = broken links (listed on stdout as
@@ -313,8 +315,9 @@ def repo_paths(dest: str, source: str | None, depth: int) -> list[str] | None:
     """The repo-relative paths a link to the repository on GitHub may name, or None.
 
     The ref may hold slashes (`release/0.1`), so every split of what follows `/blob/` or
-    `/tree/` into a ref and a path is a candidate. Only paths of at most `depth`
-    segments, the deepest tracked one, can match, so the work stays linear."""
+    `/tree/` into a ref and a path is a candidate, unless the ref is not a valid git ref
+    (`git check-ref-format`). Only paths of at most `depth` segments, the deepest tracked
+    one, can match, so the work stays linear."""
     if source is None:
         return None
     m = re.match(re.escape(source) + r"/(?:blob|tree)/([^#?]*)", dest)
@@ -323,7 +326,25 @@ def repo_paths(dest: str, source: str | None, depth: int) -> list[str] | None:
     parts = m.group(1).rstrip("/").split("/")
     if len(parts) < 2 or not parts[0]:
         return None
-    return ["/".join(parts[i:]) or "." for i in range(max(1, len(parts) - depth), len(parts))]
+    # A split whose ref is not a valid git ref cannot be what the link means. A component
+    # that breaks a rule breaks every longer ref too, so the splits stop before the first.
+    limit = next((k for k, part in enumerate(parts) if not ref_component_ok(part)), len(parts))
+    return [
+        "/".join(parts[i:]) or "."
+        for i in range(max(1, len(parts) - depth), min(limit + 1, len(parts)))
+        if not parts[i - 1].endswith(".") and parts[:i] != ["@"]  # the ref's own rules
+    ]
+
+
+REF_FORBIDDEN_RE = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]|\.\.|@\{")
+
+
+def ref_component_ok(part: str) -> bool:
+    """Whether one slash-separated component may appear in a git ref (`git
+    check-ref-format`): not empty, not starting with `.` or ending in `.lock`, and
+    without `..`, `@{`, a control character, a space or any of `~^:?*[\\`."""
+    return bool(part) and not part.startswith(".") and not part.endswith(".lock") \
+        and not REF_FORBIDDEN_RE.search(part)
 
 
 # --- driver ---------------------------------------------------------------------------

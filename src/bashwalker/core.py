@@ -2178,11 +2178,13 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
         prefix_at.append(len(walker.layer.assignments))
         assignments.append(walker.visit(child, replace(ctx, role=prefix_role), depth + 1))
     role = "declaration" if kind == "declaration" else None
+    records_of: dict[int, Assignment] = {}  # a word node's own record, by the node's id
     for child in word_nodes:
         if child.is_named:
             result = walker.visit(child, replace(ctx, role=role), depth + 1)
             if isinstance(result, Assignment):
                 assignments.append(result)
+                records_of[child.id] = result
     if kind == "declaration":
         # An operand that is not one `variable_assignment` node is still read by bash
         # as `name=value` after quote removal (`export 'SUDO_PROMPT=x'`). Pieces with no
@@ -2193,12 +2195,23 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
                 operands[-1].append(child)
             else:
                 operands.append([child])
+        fragments: set[int] = set()
         for pieces in operands:
             if len(pieces) == 1 and pieces[0].type == "variable_assignment":
                 continue
+            # A `variable_assignment` that is only part of the operand
+            # (`export FOO=x\<newline>y`, #55) recorded a value bash does not assign: the
+            # whole operand's record replaces it.
+            fragments.update(id(records_of[p.id]) for p in pieces if p.id in records_of)
             _declaration_operand(
                 walker, walker.span(pieces[0].start_byte, pieces[-1].end_byte), assignments
             )
+        if fragments:
+            # Only this command's part of the walk's list is read (Rule 5, #76); a
+            # declaration has no prefix records whose places `prefix_at` keeps.
+            assignments[:] = [a for a in assignments if id(a) not in fragments]
+            layer = walker.layer.assignments
+            layer[own_from:] = [a for a in layer[own_from:] if id(a) not in fragments]
     for child in others + unread + [w for w in fd_words if w.is_named]:
         walker.visit(child, ctx, depth + 1)
     # bash performs redirects left to right and expands each just before, so a

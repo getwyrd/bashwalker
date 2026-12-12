@@ -861,6 +861,13 @@ def test_a_word_split_by_a_line_continuation_is_one_word():
     assert words("ec\\\nho x")[0] == ("echo", "ec\\\nho", False)  # the command word
     assert words("echo al\\\\\\\npha")[1] == ("al\\pha", "al\\\\\\\npha", False)
     assert words("export SUDO_PRO\\\nMPT=x")[1][0] == "SUDO_PROMPT=x"
+    # The operand's one assignment, not also the grammar's fragment `FOO=x`.
+    for line in ("export FOO=x\\\ny", "export A=1 FOO=x\\\ny B=2"):
+        walked = bashwalker.walk(line)
+        records = sorted((a.name, a.value.text) for a in walked.assignments)
+        assert records == sorted((n, v) for n, v in [("A", "1"), ("FOO", "xy"), ("B", "2")]
+                                 if n in line), line
+        assert list(walked.invocations[0].assignments) == walked.assignments
     # Controls: a quoted newline is part of the word, not a continuation; an escaped
     # backslash before a newline leaves the newline to end the command; a continuation
     # after a blank does not join the words around it.

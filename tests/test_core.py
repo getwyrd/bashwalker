@@ -7,6 +7,7 @@ worst case (``unknown`` stdin, a non-literal word, an untrusted tree, ``ParseRef
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import os
 import shutil
@@ -1684,6 +1685,9 @@ def test_rule5_walk_reports_the_work_it_used(line):
     assert bashwalker.walk(line, bashwalker.Limits(max_work=work)).work == work
     with pytest.raises(bashwalker.ParseRefused, match="work budget exceeded"):
         bashwalker.walk(line, bashwalker.Limits(max_work=work - 1))
+    # The recipe of §8.4 keeps the caller's other limits.
+    limits = bashwalker.Limits(max_input_bytes=64, max_depth=50)
+    assert bashwalker.walk(line, dataclasses.replace(limits, max_work=work)).work == work
 
 
 def test_rule5_prefix_reclassification_is_linear(monkeypatch):

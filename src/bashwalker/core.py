@@ -289,7 +289,8 @@ class Walk:
     construct_words: list[ConstructWord] = field(default_factory=list)
     # The nodes the walk visited, the count `Limits.max_work` bounds (#91): a caller that
     # walks text found inside the line again (`bash -c '…'`) can give one budget to the
-    # outer walk and every nested one by passing what is left as `max_work`.
+    # outer walk and every nested one by passing what is left as `max_work`
+    # (`dataclasses.replace(limits, max_work=remaining)`, which keeps the other limits).
     work: int = 0
 
 

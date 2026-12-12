@@ -2196,35 +2196,35 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
             else:
                 operands.append([child])
         # A `variable_assignment` that is only part of the operand
-        # (`export FOO=x\<newline>y`, #55) recorded a value bash does not assign: the whole
-        # operand's record takes its place in both lists, so the writes keep their order.
-        swap: dict[int, Assignment | None] = {}  # id(fragment) -> its replacement
+        # (`export FOO=x\<newline>y`, #55) recorded a value bash does not assign: it is
+        # dropped for the whole operand's record. Records read from an operand's text come
+        # after the nodes' own, so all are put back in source order: a later write to the
+        # same name wins (`export FOO\<newline>=x FOO=z` leaves z).
+        start_of = {child.id: child.start_byte for child in word_nodes}
+        at = {id(r): start_of[n] for n, r in records_of.items()}  # id(record) -> its start
+        dropped: set[int] = set()
         for pieces in operands:
             if len(pieces) == 1 and pieces[0].type == "variable_assignment":
                 continue
-            parts = [records_of[p.id] for p in pieces if p.id in records_of]
+            dropped.update(id(records_of[p.id]) for p in pieces if p.id in records_of)
             added = len(assignments)
             _declaration_operand(
                 walker, walker.span(pieces[0].start_byte, pieces[-1].end_byte), assignments
             )
-            if parts:
-                record = None
-                if len(assignments) > added:
-                    record = assignments.pop()
-                    if walker.layer.assignments.pop() is not record:
-                        raise ParseRefused("an assignment record moved in the walk's list")
-                for k, part in enumerate(parts):
-                    swap[id(part)] = record if k == 0 else None
-        if swap:
-            # One pass over this command's part of the walk's list (Rule 5, #76); a
-            # declaration has no prefix records whose places `prefix_at` keeps.
-            def swapped(records: list) -> list:
-                out = [swap[id(a)] if id(a) in swap else a for a in records]
-                return [a for a in out if a is not None]
-
-            assignments[:] = swapped(assignments)
-            layer = walker.layer.assignments
-            layer[own_from:] = swapped(layer[own_from:])
+            if len(assignments) > added:
+                at[id(assignments[-1])] = pieces[0].start_byte
+        # One pass over this command's part of the walk's list (Rule 5, #76): its own
+        # records keep their slots, refilled in source order; a nested command's records
+        # stay where they are. A declaration has no prefix records that `prefix_at` keeps.
+        mine = sorted((a for a in assignments if id(a) not in dropped), key=lambda a: at[id(a)])
+        assignments[:] = mine
+        layer = walker.layer.assignments
+        ordered = iter(mine)
+        layer[own_from:] = [
+            next(ordered) if id(a) in at else a
+            for a in layer[own_from:]
+            if id(a) not in dropped
+        ]
     for child in others + unread + [w for w in fd_words if w.is_named]:
         walker.visit(child, ctx, depth + 1)
     # bash performs redirects left to right and expands each just before, so a
@@ -2384,7 +2384,9 @@ def _displays_only(words: list[Word], declarer: int) -> bool:
     if words[declarer].text not in NAMEREF_BUILTINS:
         return False
     for word in words[declarer + 1 :]:
-        if not word.literal:
+        if not word.literal and lex_word(word.source)[1] != {"line continuation"}:
+            # Only a removed line continuation still reads as written (`-p\<newline>x`
+            # is `-px`, #55); the word stays non-literal.
             return False
         if word.text == "--" or not word.text.startswith(("-", "+")):
             return False  # options end here (`declare PATH=/x -p` assigns)

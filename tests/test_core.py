@@ -866,10 +866,14 @@ def test_a_word_split_by_a_line_continuation_is_one_word():
         ("export FOO=x\\\ny", [("FOO", "xy")]),
         ("export A=1 FOO=x\\\ny B=2", [("A", "1"), ("FOO", "xy"), ("B", "2")]),
         ("export FOO=x\\\ny FOO=z", [("FOO", "xy"), ("FOO", "z")]),  # bash leaves z
+        ("export FOO\\\n=x FOO=z", [("FOO", "x"), ("FOO", "z")]),  # no fragment record
+        ("export 'A=1' A=2", [("A", "1"), ("A", "2")]),  # source order, also when quoted
     ):
         walked = bashwalker.walk(line)
         assert [(a.name, a.value.text) for a in walked.assignments] == records, line
         assert list(walked.invocations[0].assignments) == walked.assignments
+    # An option split by a continuation is still read: `-px` only displays.
+    assert bashwalker.walk("declare -p\\\nx A=1").assignments == []
     # Controls: a quoted newline is part of the word, not a continuation; an escaped
     # backslash before a newline leaves the newline to end the command; a continuation
     # after a blank does not join the words around it.
@@ -1588,8 +1592,8 @@ def test_declarations_behind_command_and_builtin():
     for option in ("+f", "+F"):
         assert [a.name for a in bashwalker.walk(f"declare {option} PATH=/x").assignments] == ["PATH"]
     # An option the walker cannot read may assign: X stays, and `"$o"` is an operand it
-    # cannot name.
-    assert [a.name for a in bashwalker.walk("declare \"$o\" X=1").assignments] == ["X", ""]
+    # cannot name. Records are in source order (#55).
+    assert [a.name for a in bashwalker.walk("declare \"$o\" X=1").assignments] == ["", "X"]
 
 
 def test_declaration_operands():

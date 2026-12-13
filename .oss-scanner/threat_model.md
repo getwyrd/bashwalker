@@ -86,7 +86,10 @@ PR number from the payload and posts a fixed comment. A change that adds an
   from bash gives a non-empty `Walk.untrusted`, never a clean tree.
   That includes the end of a `[[ … ]]` test bash reads elsewhere (`[[ -1 ]]#x`,
   `[[ ]] ]]`, `]]` as a command name) and a `#` comment where an operand belongs
-  (#82).
+  (#82). So does a `\$`, `\\` or backslash-newline inside a backtick substitution (and `\"`
+  in one in double quotes):
+  bash drops that backslash before it parses the inner command, also inside single
+  quotes there, so `` `echo "\$HOME"` `` expands `$HOME` (#122).
 - **Redirect words bash reads otherwise are flagged.** A word after a close (`>&-`,
   `<&-`), which has no target (`0>&- y` passes `y`), and a descriptor after an escaped
   metacharacter (`\;0>&-` is the word `;0` and a close of stdout) give a non-empty

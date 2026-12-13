@@ -943,6 +943,45 @@ def _masks(root: tree_sitter.Node, size: int) -> tuple[bytearray, bytearray]:
     return single, quoted
 
 
+# A backslash bash removes inside a backtick substitution before it parses the command
+# there (bash manual, "Command Substitution"): before `$`, a backslash or a newline. A
+# backslash before a backtick is a nested substitution, flagged on its own.
+_BACKTICK_ESCAPE = re.compile(rb"\\[$\\\n]")
+_BACKTICK_ESCAPE_QUOTED = re.compile(rb'\\[$\\\n"]')
+
+
+def _backtick_body(node: tree_sitter.Node) -> tuple[int, int] | None:
+    """Where the text between a backtick substitution's backticks starts and ends, or None
+    for any other node. Found by its opening token: in double quotes the node may start
+    with the blanks before it (`" `cmd`"`)."""
+    if node.type != "command_substitution" or not node.children:
+        return None
+    first, last = node.children[0], node.children[-1]
+    if first.type != "`":
+        return None
+    end = last.start_byte if len(node.children) > 1 and last.type == "`" else node.end_byte
+    return first.end_byte, end
+
+
+def _double_quoted_backticks(root: tree_sitter.Node) -> set[int]:
+    """The ids of the backtick substitutions a double-quoted string encloses within the
+    same substitution, in one pass (Rule 5). Also through an expansion
+    (`"${a:+`…`}"`), where bash reads the backtick text otherwise: flagging that too
+    fails closed."""
+    found: set[int] = set()
+    stack = [(root, False)]
+    while stack:
+        node, quoted = stack.pop()
+        if quoted and _backtick_body(node) is not None:
+            found.add(node.id)
+        if node.type in _QUOTE_RESET:
+            quoted = False
+        elif node.type == "string":
+            quoted = True
+        stack.extend((child, quoted) for child in node.children)
+    return found
+
+
 # The operators whose word bash expands with the quoting of the surrounding text:
 # in double quotes a single quote in that word is an ordinary character.
 _DEFAULT_OPERATORS = frozenset(
@@ -1273,6 +1312,8 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
             found.append(feature)
 
     heredocs = []
+    # Only a line with both can hold a `\"` bash drops in a double-quoted backtick.
+    in_quotes = _double_quoted_backticks(root) if b"`" in source and b'\\"' in source else set()
     for node in _iter_nodes(root):
         if node.is_error or node.type == ERROR_KIND:
             note("syntax error")
@@ -1289,10 +1330,19 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
                 note(misplaced)
         # tree-sitter-bash parses neither of these backtick forms; bash runs both
         # (nl-shell#213).
-        if node.type == "command_substitution" and node.text.startswith(b"`"):
-            if b"\\`" in node.text:
+        body = _backtick_body(node)
+        if body is not None:
+            start, end = body
+            if b"\\`" in source[start:end]:
                 note("backtick substitution nested in a backtick substitution")
-            if re.search(rb"(?<!\\)`", node.text[1:-1]):
+            escape = _BACKTICK_ESCAPE_QUOTED if node.id in in_quotes else _BACKTICK_ESCAPE
+            if escape.search(source, start, end):
+                # In backticks bash drops the backslash of `\$`, `\\` and `\<newline>` before
+                # it parses the command, also inside single quotes there; the grammar
+                # parses the text as written (`` `printf %s 'a\\b'` `` passes `a\b`, #122).
+                # In double quotes `\"` loses its backslash too (`"`printf %s 'a\"b'`"`).
+                note("backslash bash removes in a backtick substitution before parsing it")
+            if re.search(rb"(?<!\\)`", source[start:end]):
                 # An unescaped backtick cannot be inside one: the grammar merged two
                 # (`` `id` `rm x` `` parses as one substitution running "id` `rm").
                 note("backtick substitutions the parser merged into one")

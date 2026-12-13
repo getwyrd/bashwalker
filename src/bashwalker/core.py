@@ -928,6 +928,40 @@ def _masks(root: tree_sitter.Node, size: int) -> tuple[bytearray, bytearray]:
     return single, quoted
 
 
+# The operators whose word bash expands with the quoting of the surrounding text:
+# in double quotes a single quote in that word is an ordinary character.
+_DEFAULT_OPERATORS = frozenset(
+    (b"-", b":-", b"=", b":=", b"+", b":+", b"?", b":?")
+)
+# Nodes inside which quotes are read afresh, whatever quotes the node.
+_QUOTE_RESET = frozenset(("command_substitution", "process_substitution"))
+
+
+def _kept_quotes(root: tree_sitter.Node) -> bool:
+    """Whether a single-quoted node is the word of a ``${name:-word}`` that is itself in
+    double quotes or a here-doc body, where bash keeps the quotes as text. One pass
+    down the tree: the walk has not checked its depth yet."""
+    stack = [(root, False)]
+    while stack:
+        node, in_double = stack.pop()
+        if node.type in _QUOTE_RESET:
+            in_double = False
+        elif node.type in ("string", "heredoc_body"):
+            in_double = True
+        operator = False
+        for child in node.children:
+            if node.type == "expansion" and not child.is_named:
+                operator = operator or child.text in _DEFAULT_OPERATORS
+            if (
+                in_double
+                and operator
+                and child.type in ("raw_string", "ansi_c_string")
+            ):
+                return True
+            stack.append((child, in_double))
+    return False
+
+
 def _escaped(source: bytes, i: int) -> bool:
     count = 0
     while i - count - 1 >= 0 and source[i - count - 1] == 0x5C:
@@ -1314,6 +1348,11 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
                 name = name.child_by_field_name("name") or name
             if name is None or not _IDENTIFIER.fullmatch(name.text):
                 note("assignment to a name that is not a bash identifier")
+    if _kept_quotes(root):
+        # `"${X:-'$(id)'}"`: in double quotes bash keeps the single quotes of a default
+        # word as text and expands what they hold; the grammar reads them as quoting,
+        # so the substitution or write in them is not a node.
+        note("single quotes in a double-quoted ${name:-word}, which bash expands")
     single, quoted = _masks(root, len(source))
     # Text bash does not expand beyond single quotes: comments, quoted here-doc bodies,
     # here-doc delimiters (only quotes are removed from them), and the quoted parts of a
@@ -1323,6 +1362,11 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
     for node in _iter_nodes(root):
         if node.type == "expansion":
             expansions.add(node.start_byte)
+        elif node.type == "simple_expansion":
+            # `$${A:=y}`: `$$` takes the second dollar, which opens no `${`.
+            unexpanded[node.start_byte + 1 : node.end_byte] = b"\x01" * (
+                node.end_byte - node.start_byte - 1
+            )
         elif node.type in ("comment", "heredoc_start", "heredoc_end") or (
             node.type == "heredoc_body" and _quoted_heredoc(node)
         ):

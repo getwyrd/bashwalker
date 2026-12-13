@@ -386,6 +386,10 @@ def test_rule1_assignment_to_an_identifier_is_trusted(command):
     ("[[ a =~ ${A[1]} ]]", []),
     ('[[ a =~ "${A:=y}" ]]', [("A", "default")]),  # parsed as a string with an expansion
     ("[[ a =~ \"'\"${A:=y} ]]", [("A", "default")]),  # a quoted `'` opens no quote
+    ("echo $${A:=y} \"$${A:=y}\"", []),  # `$$` takes the second dollar
+    ("echo $$${A:=y}", [("A", "default")]),
+    # Single quotes that quote: unquoted, a pattern operator, a fresh substitution.
+    ("echo ${X:-'${A:=y}'} \"${X#'${A:=y}'}\" \"$(: ${X:-'${A:=y}'})\"", []),
 ])
 def test_writes_through_loops_and_default_expansions_are_reported(command, writes):
     """#90: a variable the line writes through shell syntax is an assignment, so a caller
@@ -394,6 +398,9 @@ def test_writes_through_loops_and_default_expansions_are_reported(command, write
     assert [(a.name, a.role) for a in walked.assignments] == writes, command
     assert all(a.value is None for a in walked.assignments if a.role in ("loop", "default"))
     assert not walked.untrusted, (command, walked.untrusted)
+
+
+KEPT_QUOTES = "single quotes in a double-quoted ${name:-word}, which bash expands"
 
 
 @pytest.mark.parametrize("command, feature", [
@@ -410,6 +417,12 @@ def test_writes_through_loops_and_default_expansions_are_reported(command, write
     # Names whose write changes how bash runs or reads later code, set in these ways too.
     ("for PS4 in x; do :; done", "a variable bash runs as code (PS4, PROMPT_COMMAND, …) is set"),
     ("echo ${PROMPT_COMMAND:=id}", "a variable bash runs as code (PS4, PROMPT_COMMAND, …) is set"),
+    # In double quotes the single quotes of a default word are text: bash assigns A and
+    # runs `id`, but the grammar reads them as quoting.
+    ("echo \"${X:-'${A:=y}'}\"", KEPT_QUOTES),
+    ("echo \"${X:+'$(id)'}\"", KEPT_QUOTES),
+    ("echo \"${X=$'`id`'}\"", KEPT_QUOTES),
+    ("cat <<E\n${X:-'$(id)'}\nE", KEPT_QUOTES),
 ])
 def test_writes_the_walker_cannot_name_are_untrusted(command, feature):
     assert feature in bashwalker.walk(command).untrusted, command

@@ -877,6 +877,12 @@ def test_a_word_split_by_a_line_continuation_is_one_word():
         walked = bashwalker.walk(line)
         assert [(a.name, a.value.text) for a in walked.assignments] == records, line
         assert list(walked.invocations[0].assignments) == walked.assignments
+    # The operand is read as one word, so its subscript is evaluated as for any operand
+    # read from text; a plain number is not.
+    assert "declaration operand with a subscript bash evaluates" in bashwalker.walk(
+        "declare A[1+2]=(x)y"
+    ).untrusted
+    assert not bashwalker.walk("declare A[1]=(x)y").untrusted
     # A command word joined across a continuation always gives a command: A stays a
     # prefix of `echo`.
     walked = bashwalker.walk("A=1 ec\\\nho")

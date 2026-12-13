@@ -2244,6 +2244,18 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
                 # the value runs on to the end of the operand (`=a\<newline>b`).
                 value = make_word(walker.span(equals[0].end_byte, pieces[-1].end_byte))
                 record = Assignment(name=first.name, value=value, role=first.role)
+                name_node = pieces[0].child_by_field_name("name")
+                index = (
+                    name_node.child_by_field_name("index")
+                    if name_node is not None and name_node.type == "subscript"
+                    else None
+                )
+                if index is not None and not _NUMBER_SUBSCRIPT.fullmatch(
+                    "[" + walker.text(index) + "]"
+                ):
+                    # As for any operand read from its text: bash evaluates the subscript
+                    # of what it reads as one word (`declare A[1+2]=(x)y`).
+                    walker.note_untrusted("declaration operand with a subscript bash evaluates")
                 assignments.append(record)
                 walker.layer.assignments.append(record)
             else:

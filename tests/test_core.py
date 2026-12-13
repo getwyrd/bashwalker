@@ -1101,7 +1101,12 @@ def test_a_word_split_by_a_line_continuation_is_one_word():
 
     assert facts("A=x\\\ny printf ok") == (["printf", "ok"], [("A", "xy", "prefix")])
     assert facts("A=x\\\ny B=1 ls") == (["ls"], [("A", "xy", "prefix"), ("B", "1", "prefix")])
-    assert facts("A=x\\\ny") == ([""], [("A", "xy", "standalone")])
+    # With the continuation removed the line is one assignment and no command (#118).
+    walked = bashwalker.walk("A=x\\\ny")
+    assert walked.invocations == []
+    assert [(a.name, a.value.text, a.value.source, a.role) for a in walked.assignments] == [
+        ("A", "xy", "x\\\ny", "standalone")
+    ]
     # Each later word is joined before it is read, and taken as a prefix only when its
     # whole text is an assignment bash reads (#113, bash 5.3.9 in the C locale).
     assert facts("A=x\\\ny B=z\\\np printenv A B") == (
@@ -1132,21 +1137,30 @@ def test_a_word_split_by_a_line_continuation_is_one_word():
     # prefix of `echo`.
     walked = bashwalker.walk("A=1 ec\\\nho")
     assert [(a.name, a.role) for a in walked.assignments] == [("A", "prefix")]
-    # A descriptor a continuation runs through (`1\\<newline>2>x` is descriptor 12) is
-    # not read: whether the backslash ends a comment, follows an escaped blank or ends
-    # the target before is not proven, so the tree is untrusted and no word is lost.
-    for line, words_left in (
-        ("cat 1\\\n2>/x", ["cat", "12"]),
-        ("cat </dev/null 1\\\n2>/dev/null", ["cat", "12"]),
-        ("echo ok # 2\\\n>out", ["echo", "ok"]),  # bash: a comment, then `>out`
-        ("cat a\\ \\\n2\\\n>out", ["cat", "a 2"]),  # bash: the argument `a 2`
-        ("cat <in 2\\\n>out", ["cat"]),  # bash: descriptor 2
-        ("printf ok >2\\\n>out", ["printf", "ok"]),  # bash: the file `2`, then `>out`
-        ("cat </dev/null {fd[1\\\n2]}>/dev/null", ["cat", "{fd[12]}"]),  # after a target
+    # A descriptor a continuation runs through is read as bash reads it once the
+    # continuation is removed (#118): `1\\<newline>2>x` is descriptor 12. Its display keeps
+    # the spelling. The tree stays untrusted, as for any continuation.
+    for line, words_left, descriptor in (
+        ("cat 1\\\n2>/x", ["cat"], "12"),
+        ("cat </dev/null 1\\\n2>/dev/null", ["cat"], "12"),
+        ("cat a\\ \\\n2\\\n>out", ["cat", "a 2"], None),  # bash: the argument `a 2`
+        ("cat <in 2\\\n>out", ["cat"], "2"),  # bash: descriptor 2
+        ("cat </dev/null {fd[1\\\n2]}>/dev/null", ["cat"], "{fd[12]}"),  # after a target
     ):
         walked = bashwalker.walk(line)
-        assert "redirect descriptor split by a line continuation" in walked.untrusted, line
-        assert [w.text for w in walked.invocations[0].words][: len(words_left)] == words_left
+        assert "backslash-newline" in walked.untrusted, line
+        assert [w.text for w in walked.invocations[0].words] == words_left, line
+        assert walked.redirects[-1].descriptor == descriptor, line
+    assert bashwalker.walk("cat 1\\\n2>/x").redirects[0].display == "1\\\n2>/x"
+    # In a comment bash keeps the backslash (`# 2\\<newline>>out` is a comment, then
+    # `>out`): the line is walked as written, untrusted.
+    walked = bashwalker.walk("echo ok # 2\\\n>out")
+    assert "backslash-newline" in walked.untrusted
+    assert [w.text for w in walked.invocations[0].words] == ["echo", "ok"]
+    # bash reads the file `2`, then `>out`; the walk flags the descriptor it cannot tell
+    # from the target before.
+    walked = bashwalker.walk("printf ok >2\\\n>out")
+    assert "redirect descriptor that is the target of the one before" in walked.untrusted
     # A continuation before the token joins it to nothing: `2` is the descriptor.
     walked = bashwalker.walk("cat \\\n2>/x")
     assert [w.text for w in walked.invocations[0].words] == ["cat"]
@@ -1166,6 +1180,119 @@ def test_a_word_split_by_a_line_continuation_is_one_word():
     walked = bashwalker.walk("cat <a\\\nb")
     assert [r.target.text for r in walked.redirects] == ["ab"]
     assert [w.text for w in walked.invocations[0].words] == ["cat"]
+
+
+UNREMOVED = "backslash-newline the walker could not remove"
+
+
+@pytest.mark.parametrize("line", [
+    # bash removes the continuation, but the first tree reads single quotes there (bash
+    # 5.3.9: `'ab'`, `ab`, no match), so no tree shows what bash keeps (proposal 0002).
+    "unset v; echo \"${v:-'a\\\nb'}\"",
+    "printf %s `printf %s 'a\\\nb'`",
+    "printf %s `printf %s 'a\\\\\\\nb'`",  # in backticks also after an escaped backslash
+    "[[ ab =~ a'\\\n'b ]]",
+])
+def test_a_continuation_no_tree_shows_is_walked_as_written_and_untrusted(line):
+    assert UNREMOVED in bashwalker.walk(line).untrusted
+
+
+def test_a_continuation_in_a_span_the_tree_keeps_is_walked_as_written():
+    """#118: in a comment or single quotes bash keeps the backslash-newline. Such a line
+    is walked as written, with no reason of its own beyond the scan's."""
+    walked = bashwalker.walk("echo a\\\n#b\\\nc")  # bash: `a#bc`; the tree a comment
+    assert "backslash-newline" in walked.untrusted and UNREMOVED not in walked.untrusted
+    assert [[w.text for w in i.words] for i in walked.invocations] == [["echo", "a"], ["c"]]
+    # Text in single quotes, as today: trusted when nothing else flags the line.
+    walked = bashwalker.walk("printf '%s' 'a\\\nb'")
+    assert walked.untrusted == ()
+    assert [w.text for w in walked.invocations[0].words] == ["printf", "%s", "a\\\nb"]
+
+
+@pytest.mark.parametrize("line", [
+    "cat <<'E'\na\\\nE",  # a quoted here-doc body keeps it
+    "echo a\\\\\nb",  # an escaped backslash, then a newline that ends the command
+    "printf ok\\\n",  # at the end: `bash -c` removes it and runs `printf ok`
+])
+def test_removing_continuations_drops_no_reason(line):
+    """#118: the scan runs on the line as written, so a line it flags stays untrusted."""
+    assert "backslash-newline" in bashwalker.walk(line).untrusted
+
+
+def test_a_trailing_continuation_is_removed_as_bash_c_does():
+    walked = bashwalker.walk("printf ok\\\n")
+    assert [[w.text for w in i.words] for i in walked.invocations] == [["printf", "ok"]]
+
+
+@pytest.mark.parametrize("line", [
+    "printf '%s\\n' al\\\npha",
+    "ec\\\nho a\\\nb c",
+    "echo al\\\n'pha' \"x\\\ny\" $'a'\\\nb",
+    "echo x\\\n$\\\n'\\x41'",
+    "A=x\\\ny printenv A",
+    "export A=x\\\ny",
+    "for i in al\\\npha; do :; done",
+    "cat <a\\\nb 1\\\n2>/x",
+])
+def test_normalized_words_keep_their_spelling_and_rule3(line):
+    """#118: a word read from the joined text shows the line as written. Its parts join to
+    its source, it is literal only when all parts are, and a part a continuation ran
+    through is not literal."""
+    walked = bashwalker.walk(line)
+    assert UNREMOVED not in walked.untrusted, line
+    words = [*walked.words, *(c.word for c in walked.construct_words)]
+    words += [r.target for r in walked.redirects if r.target is not None]
+    assert any("\\\n" in w.source for w in words), line
+    for word in words:
+        if word.parts is None:
+            continue
+        assert "".join(p.source for p in word.parts) == word.source, word
+        assert word.literal == all(p.literal for p in word.parts), word
+        if "\\\n" in word.source:
+            assert not word.literal, word
+    for redirect in walked.redirects:
+        assert line[redirect.start :].startswith(redirect.display[:1]), redirect
+
+
+def test_a_here_string_word_keeps_the_substitution_it_touches():
+    """bash reads `<<<a<(echo b)` as one word (`a/dev/fd/63`); the grammar ends the word
+    at `a`. The touching piece joins it, with no continuation (#118 review)."""
+    walked = bashwalker.walk("cat <<<a<(echo b)")
+    assert [w.text for w in walked.invocations[-1].words] == ["cat"]
+    assert [r.target.text for r in walked.redirects] == ["a<(echo b)"]
+    assert walked.redirects[0].feed.kind == "unknown"
+
+
+def test_a_descriptor_name_with_a_lone_surrogate_is_walked():
+    walked = bashwalker.walk("cat </dev/null {fd[\udc80]}>/dev/null")
+    assert walked.redirects[-1].display.startswith("{fd[")
+
+
+def test_rule5_continuation_removal_is_linear(monkeypatch):
+    """#118: finding the continuations looks back over each one's own backslashes, and a
+    line of many continuations is walked in time that grows with its length."""
+    looked = []
+    real = core._escaped
+
+    def counted(source, i):
+        run = 0
+        while i - run - 1 >= 0 and source[i - run - 1] == 0x5C:
+            run += 1
+        looked.append(run + 1)
+        return real(source, i)
+
+    monkeypatch.setattr(core, "_escaped", counted)
+    limits = bashwalker.Limits(max_input_bytes=1 << 20, max_work=1 << 22)
+    for unit in (" a\\\nb", "\\\\\\\\\\\n"):
+        cost = {}
+        for n in (300, 3000):
+            looked.clear()
+            bashwalker.walk("echo" + unit * n, limits)
+            cost[n] = sum(looked)
+        assert cost[3000] <= 12 * cost[300], (unit, cost)
+    start = time.perf_counter()
+    bashwalker.walk("echo" + " a\\\nb" * 1600)  # just under 8 KiB
+    assert time.perf_counter() - start < 1.0
 
 
 def test_rule3_literal_flag():

@@ -304,3 +304,37 @@ def test_generated_lines_agree_with_the_oracles():
     summary = Counter(p.split(":")[0] for ps in failures.values() for p in ps)
     shown = "\n".join(f"{t!r}\n    " + "\n    ".join(ps) for t, ps in list(failures.items())[:15])
     assert not failures, f"{len(failures)} lines disagree {dict(summary)}:\n{shown}"
+
+
+# Lines with line continuations, which the walker removes before parsing (#118, proposal
+# 0002). They are untrusted, so the generated-lines test skips them; here each simple
+# command's words, as the walker reads them, must be bash's, one for one. No word here
+# expands, so bash's reprint gives every word's text.
+CONTINUED = [
+    "printf '%s\\n' al\\\npha",
+    "ec\\\nho a\\\nb c",
+    "A=x\\\ny printenv A",
+    "A=x\\\ny B=z\\\np printenv A B",
+    "export A=x\\\ny B=1",
+    "expo\\\nrt A=1",
+    "cat 1\\\n2>/dev/null </dev/null",
+    "cat <<<al\\\npha x",
+    "echo al\\\n'pha' \"x\\\ny\"",
+    "for i in al\\\npha; do echo i; done",
+    "echo a \\\n b",
+]
+
+
+@pytest.mark.parametrize("text", CONTINUED)
+def test_words_across_line_continuations_are_bash_s(text):
+    walked = bashwalker.walk(text)
+    assert "backslash-newline" in walked.untrusted
+    assert UNREMOVED_REASON not in walked.untrusted, text  # normalized, not walked as written
+    mine = sorted(
+        tuple(w.text for w in i.words) for i in walked.invocations if i.kind != "declaration"
+    )
+    bash = sorted(c for c in oracle.reprint_commands(text) if c[:1] != ("export",))
+    assert mine == bash, text
+
+
+UNREMOVED_REASON = "backslash-newline the walker could not remove"

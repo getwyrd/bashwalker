@@ -61,7 +61,7 @@ severity"), so a human, the bot and a security review rate the same report the s
 The severity labels' generic meanings are shared by every project and stay as they are. For
 bashwalker this table is how they are read: "a security or safety property broken"
 (`sev:critical`) means a command or an expansion hidden from the caller, the two facts every
-policy depends on; any other wrong fact that looks proven counts as "a safety check bypassed"
+policy depends on, in a walk reported as trusted; any other wrong fact that looks proven in such a walk counts as "a safety check bypassed"
 (`sev:major`). The triage prompt (`.github/triage/prompt.md`) uses the same reading.
 
 **Area: where the issue lives** (for routing and assignment): the `area:*` labels in

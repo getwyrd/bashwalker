@@ -94,6 +94,13 @@ PR number from the payload and posts a fixed comment. A change that adds an
 - **Assignments to non-identifiers are flagged.** A `NAME=value` word whose name is not a
   bash identifier (`сurl=1 ls`, `1a=1 ls`), which bash runs as the command word, gives a
   non-empty `Walk.untrusted` (#57).
+- **Variable writes are reported.** The name of a `for` or `select` loop (and `select`'s
+  `REPLY`) and the name in any `${name=word}` or `${name:=word}` are in
+  `Walk.assignments`, as `variable_assignment` nodes are; a write whose name the walker
+  cannot read (`${!x:=y}`, one in a `=~` regex) gives a non-empty `Walk.untrusted` (#90).
+- **Quotes bash keeps as text are flagged.** Single quotes in the word of a double-quoted
+  `${name:-word}` (`"${X:-'$(id)'}"`), which bash expands inside while the grammar reads
+  them as quoting, give a non-empty `Walk.untrusted` (#90).
 - **Options that change reading are flagged.** A line that sets history expansion, POSIX
   mode, `keyword` or turns off `interactive_comments` (by `set`, `shopt` or a mode variable
   such as `POSIXLY_CORRECT`), or runs unseen code (`eval`, `source`, a trap) before another

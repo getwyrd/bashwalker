@@ -861,6 +861,10 @@ def test_a_word_split_by_a_line_continuation_is_one_word():
     assert words("ec\\\nho x")[0] == ("echo", "ec\\\nho", False)  # the command word
     assert words("echo al\\\\\\\npha")[1] == ("al\\pha", "al\\\\\\\npha", False)
     assert words("export SUDO_PRO\\\nMPT=x")[1][0] == "SUDO_PROMPT=x"
+    # A continuation between `$` and its quote is removed first: `$\<newline>'\x41'` is A.
+    assert words("echo x\\\n$\\\n'\\x41'")[1][0] == "xA"
+    walked = bashwalker.walk("export A=x\\\n$\\\n'\\x41'")
+    assert [(a.name, a.value.text) for a in walked.assignments] == [("A", "xA")]
     # The operand's one assignment, in its place, not also the grammar's fragment `FOO=x`.
     for line, records in (
         ("export FOO=x\\\ny", [("FOO", "xy")]),

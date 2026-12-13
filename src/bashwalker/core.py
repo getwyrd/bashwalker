@@ -347,15 +347,23 @@ def lex_word(source: str) -> tuple[str, frozenset[str]]:
             if not closed:
                 causes.add("unclosed quote")
             continue
-        if c == "$" and source[i + 1 : i + 2] == '"':
+        # bash removes a line continuation before it reads the quote after a `$`
+        # (`$\<newline>'\x41'` is `$'\x41'`, #55).
+        k = i + 1
+        while c == "$" and source[k : k + 2] == "\\\n":
+            k += 2
+        if k > i + 1 and source[k : k + 1] in ("'", '"'):
+            causes.add("line continuation")
+        if c == "$" and source[k : k + 1] == '"':
             # `$"…"`: a translated string, which in the C locale is the double-quoted text.
             # The translation is not known, so the word is not literal.
             causes.add("locale translation")
-            i += 1
+            i = k
             continue
-        if c == "$" and source[i + 1 : i + 2] == "'":
+        if c == "$" and source[k : k + 1] == "'":
             # `$'…'`: the text is what bash decodes (`$'PS\064'` is `PS4`). bash expands
             # it, so the word is not literal, but every check reads the decoded text.
+            i = k - 1
             j = i + 2
             while j < n and source[j] != "'":
                 j += 2 if source[j] == "\\" else 1

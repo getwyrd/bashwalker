@@ -399,6 +399,10 @@ def test_rule1_assignment_to_an_identifier_is_trusted(command):
     ("echo $$${A:=y}", [("A", "default")]),
     ("[[ y =~ [$${A:=y}] ]] && [[ y =~ \\$$${A:=y} ]]", []),  # also in a regex node
     ("[[ a =~ $$'${A:=y}\\'$ ]]", []),  # `$$` then a plain `'…'`, not `$'…'`
+    # In double quotes a pattern word's quotes quote, a default word's are text.
+    ("[[ a =~ x\"${X#'${A:=y}'}\" ]]", []),
+    ("[[ a =~ x\"${X/a/${Y:-'${A:=y}'}}\" ]]", []),
+    ("[[ a =~ ${X:-'${A:=y}'} ]]", []),
     # Single quotes that quote: unquoted, a pattern operator, a fresh substitution.
     ("echo ${X:-'${A:=y}'} \"${X#'${A:=y}'}\" \"$(: ${X:-'${A:=y}'})\"", []),
     # A `$'…'` that can decode to no `$` or backtick expands nothing.
@@ -434,6 +438,9 @@ KEPT_QUOTES = "single quotes in a double-quoted ${name:-word}, which bash expand
     # Through `!`, a positional or special parameter names the variable (`$1`'s value).
     ("echo ${!1:=y}", "${!name:=word}, which assigns a variable the walker cannot name"),
     ("[[ a =~ ${!1:=y} ]]", "${name:=word} the parser did not read as an expansion"),
+    ("[[ a =~ x\"${X:-'${A:=y}'}\" ]]", "${name:=word} the parser did not read as an expansion"),
+    ("[[ a =~ x\"${X:-${Y:-'${A:=y}'}}\" ]]",
+     "${name:=word} the parser did not read as an expansion"),
     ("for 1x in a; do :; done", NOT_IDENTIFIER),  # bash refuses the loop
     # Names whose write changes how bash runs or reads later code, set in these ways too.
     ("for PS4 in x; do :; done", "a variable bash runs as code (PS4, PROMPT_COMMAND, …) is set"),

@@ -1233,24 +1233,51 @@ def _misplaced_heredoc(redirect: tree_sitter.Node, source: bytes) -> str | None:
     return None
 
 
+_PARAMETER_AT = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-]")
+
+
 def _single_quoted_spans(text: bytes) -> list[tuple[int, int]]:
     """The `'…'` and `$'…'` spans in a text node the grammar does not split into quotes
-    (a `=~` regex), outside double quotes and escapes. An unclosed one is left out, so
-    its text counts as expanded, the worst case."""
+    (a `=~` regex) where they quote: outside double quotes and escapes, and in the word
+    of a `${…}` that is unquoted or follows a pattern operator (`"${X#'…'}"`). In double
+    quotes a default word's (`"${X:-'…'}"`) or another operator's quotes are text, so
+    their content counts as expanded, the worst case; so does an unclosed quote. One pass
+    with a stack of quote contexts: ``U`` unquoted, ``D`` double-quoted, and a `${…}`
+    whose quotes quote (``Q``) or are text (``T``)."""
     spans = []
-    i, n, double = 0, len(text), False
+    stack = [b"U"]
+    i, n = 0, len(text)
     while i < n:
         c = text[i : i + 1]
+        top = stack[-1]
         if c == b"\\":
             i += 2
-        elif double:
-            double = c != b'"'
-            i += 1
-        elif c == b'"':
-            double, i = True, i + 1
         elif text[i : i + 2] == b"$$":
             i += 2  # the PID: a quote after it is a plain `'…'` (`$$'…'`)
-        elif c == b"'" or text[i : i + 2] == b"$'":
+        elif text[i : i + 2] == b"${":
+            j = i + 2
+            if text[j : j + 1] in (b"!", b"#") and text[j + 1 : j + 2] not in (b"}", b""):
+                j += 1
+            name = _PARAMETER_AT.match(text, j)
+            j = name.end() if name is not None else j
+            if text[j : j + 1] == b"[":
+                close = text.find(b"]", j)
+                j = close + 1 if close >= 0 else n
+            if top in (b"U", b"Q"):
+                stack.append(b"Q")  # quotes in an unquoted word quote, whatever operator
+            else:
+                stack.append(b"Q" if text[j : j + 1] in (b"#", b"%", b"/") else b"T")
+            i = j
+        elif c == b"}" and top in (b"Q", b"T"):
+            stack.pop()
+            i += 1
+        elif c == b'"':
+            if top == b"D":
+                stack.pop()
+            else:
+                stack.append(b"D")
+            i += 1
+        elif top in (b"U", b"Q") and (c == b"'" or text[i : i + 2] == b"$'"):
             ansi = c == b"$"
             j = i + 1 + ansi
             while j < n and text[j : j + 1] != b"'":

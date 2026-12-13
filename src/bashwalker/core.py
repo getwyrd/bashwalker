@@ -972,6 +972,19 @@ def _kept_quotes(root: tree_sitter.Node) -> bool:
     return False
 
 
+def _pid_dollar(source: bytes, i: int) -> bool:
+    """Whether the dollar at ``i`` is the second of a ``$$`` (`$${A:=y}` is the shell's
+    PID and the text `{A:=y}`), also in text the grammar keeps whole (a `=~` regex).
+    Dollars pair up from the first unescaped one of the run; only the last dollar of a
+    run is ever asked about, so the scans add up to the length of the text."""
+    start = i
+    while start > 0 and source[start - 1] == 0x24:
+        start -= 1
+    if _escaped(source, start):
+        start += 1  # `\$` is a literal dollar and pairs with nothing
+    return (i - start) % 2 == 1
+
+
 def _escaped(source: bytes, i: int) -> bool:
     count = 0
     while i - count - 1 >= 0 and source[i - count - 1] == 0x5C:
@@ -1372,11 +1385,6 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
     for node in _iter_nodes(root):
         if node.type == "expansion":
             expansions.add(node.start_byte)
-        elif node.type == "simple_expansion":
-            # `$${A:=y}`: `$$` takes the second dollar, which opens no `${`.
-            unexpanded[node.start_byte + 1 : node.end_byte] = b"\x01" * (
-                node.end_byte - node.start_byte - 1
-            )
         elif node.type in ("comment", "heredoc_start", "heredoc_end") or (
             node.type == "heredoc_body" and _quoted_heredoc(node)
         ):
@@ -1416,6 +1424,7 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
                 and i not in expansions
                 and not unexpanded[i]
                 and not _escaped(source, i)
+                and not _pid_dollar(source, i)
                 and _default_target(source, i, brackets) is not None
             ):
                 # `[[ a =~ ${X:=y} ]]`: the grammar reads the regex as text, bash expands

@@ -388,6 +388,7 @@ def test_rule1_assignment_to_an_identifier_is_trusted(command):
     ("[[ a =~ \"'\"${A:=y} ]]", [("A", "default")]),  # a quoted `'` opens no quote
     ("echo $${A:=y} \"$${A:=y}\"", []),  # `$$` takes the second dollar
     ("echo $$${A:=y}", [("A", "default")]),
+    ("[[ y =~ [$${A:=y}] ]] && [[ y =~ \\$$${A:=y} ]]", []),  # also in a regex node
     # Single quotes that quote: unquoted, a pattern operator, a fresh substitution.
     ("echo ${X:-'${A:=y}'} \"${X#'${A:=y}'}\" \"$(: ${X:-'${A:=y}'})\"", []),
     # A pattern or replacement word reads quotes afresh, also around a nested default.
@@ -410,6 +411,8 @@ KEPT_QUOTES = "single quotes in a double-quoted ${name:-word}, which bash expand
     ("[[ a =~ ${A:=y} ]]", "${name:=word} the parser did not read as an expansion"),
     ("[[ a =~ x${A[1]=y} ]]", "${name:=word} the parser did not read as an expansion"),
     ("[[ a =~ '${B}'${A:=y} ]]", "${name:=word} the parser did not read as an expansion"),
+    ("[[ a =~ $$${A:=y} ]]", "${name:=word} the parser did not read as an expansion"),
+    ("[[ a =~ \\$${A:=y} ]]", "${name:=word} the parser did not read as an expansion"),
     # A key whose `]` may be escaped or quoted: where the subscript ends is not proven.
     ("[[ a =~ ${A[\\]]:=y} ]]", "${name:=word} the parser did not read as an expansion"),
     ("[[ a =~ ${A[']']:=y} ]]", "${name:=word} the parser did not read as an expansion"),

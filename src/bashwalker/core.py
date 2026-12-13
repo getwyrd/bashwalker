@@ -2235,9 +2235,21 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
                 continue
             dropped.update(id(records_of[p.id]) for p in pieces if p.id in records_of)
             added = len(assignments)
-            _declaration_operand(
-                walker, walker.span(pieces[0].start_byte, pieces[-1].end_byte), assignments
-            )
+            first = records_of.get(pieces[0].id)
+            equals = [
+                c for c in pieces[0].children if not c.is_named and c.type in ("=", "+=")
+            ] if pieces[0].type == "variable_assignment" else []
+            if first is not None and equals:
+                # The parsed name stands (`A["x[y]"]`, which `_DECLARED` cannot read);
+                # the value runs on to the end of the operand (`=a\<newline>b`).
+                value = make_word(walker.span(equals[0].end_byte, pieces[-1].end_byte))
+                record = Assignment(name=first.name, value=value, role=first.role)
+                assignments.append(record)
+                walker.layer.assignments.append(record)
+            else:
+                _declaration_operand(
+                    walker, walker.span(pieces[0].start_byte, pieces[-1].end_byte), assignments
+                )
             if len(assignments) > added:
                 at[id(assignments[-1])] = pieces[0].start_byte
         # One pass over this command's part of the walk's list (Rule 5, #76): its own
@@ -2400,7 +2412,7 @@ def _declared(source: str) -> tuple[Assignment | None, bool]:
         subscript = match.group(2)
         unsafe = subscript is not None and not _NUMBER_SUBSCRIPT.fullmatch(subscript)
         return Assignment(name=match.group(1), value=value, role="declaration"), unsafe
-    if word.literal:
+    if _reads_as_written(word):  # `-\<newline>x` is the option `-x` (#55)
         return None, False
     return Assignment(name="", value=None, role="declaration"), False
 

@@ -868,6 +868,11 @@ def test_a_word_split_by_a_line_continuation_is_one_word():
         ("export FOO=x\\\ny FOO=z", [("FOO", "xy"), ("FOO", "z")]),  # bash leaves z
         ("export FOO\\\n=x FOO=z", [("FOO", "x"), ("FOO", "z")]),  # no fragment record
         ("export 'A=1' A=2", [("A", "1"), ("A", "2")]),  # source order, also when quoted
+        # The parsed name stands, whatever its subscript holds; the value runs on.
+        ('declare -A A["x[y]"]=a\\\nb', [("A", "ab")]),
+        ("declare A[${B[0]}]=x\\\ny", [("A", "xy")]),
+        ("export A+=x\\\ny", [("A", "xy")]),
+        ("declare -\\\nx A=1", [("A", "1")]),  # `-x` is an option, not an operand
     ):
         walked = bashwalker.walk(line)
         assert [(a.name, a.value.text) for a in walked.assignments] == records, line

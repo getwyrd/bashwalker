@@ -888,6 +888,21 @@ def test_a_word_split_by_a_line_continuation_is_one_word():
     assert not any("PS4" in reason for reason in walked.untrusted)
     walked = bashwalker.walk("export A=$(X=1; echo)\\\ny")
     assert [w.text for w in walked.words][:3] == ["$(X=1; echo)y", "1", "echo"]
+    # A continuation that runs across a grammar field: a prefix value into the command
+    # name, a here-string's word into an argument, the declaration keyword into a word.
+    def facts(line):
+        walked = bashwalker.walk(line)
+        return ([w.text for w in walked.invocations[0].words],
+                [(a.name, a.value.text, a.role) for a in walked.assignments])
+
+    assert facts("A=x\\\ny printf ok") == (["printf", "ok"], [("A", "xy", "prefix")])
+    assert facts("A=x\\\ny B=1 ls") == (["ls"], [("A", "xy", "prefix"), ("B", "1", "prefix")])
+    assert facts("A=x\\\ny") == ([""], [("A", "xy", "standalone")])
+    walked = bashwalker.walk("cat <<<al\\\npha x")
+    assert [w.text for w in walked.invocations[0].words] == ["cat", "x"]
+    assert [r.target.text for r in walked.redirects] == ["alpha"]  # not literal: no feed
+    assert facts("expo\\\nrt A=1") == (["export", "A=1"], [("A", "1", "declaration")])
+    assert facts("export\\\nfoo A=1") == (["exportfoo", "A=1"], [])  # runs `exportfoo`
     # A rejoined or quoted operand's record keeps its place next to records nested in
     # another operand's value (#102): the walk's list stays in source order.
     for line in ('export A=(x)y B="$(C=1)"', "export 'A=1' B=\"$(export C=3)\""):

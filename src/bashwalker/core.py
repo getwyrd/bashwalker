@@ -32,6 +32,7 @@ that has already run other lines, they do not hold.
 
 from __future__ import annotations
 
+import bisect
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
@@ -1361,6 +1362,9 @@ class Walker:
         # them under the redirect, bash passes them to the command. Keyed by the
         # redirect's id until the simple command that owns the redirect takes them.
         self.operands: dict[int, list[tuple[int, int]]] = {}
+        # Where a here-string's word ends when a line continuation runs it on past the
+        # node (`<<<al\<newline>pha`, #55), by the redirect's id.
+        self.herestring_ends: dict[int, int] = {}
         # Where each redirect target starts, so a later redirect's descriptor that is
         # the same token is caught (`>& 2>f`, #82).
         self.target_starts: set[int] = set()
@@ -2186,6 +2190,57 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
             others.append(child)
     redirect_nodes.sort(key=lambda n: n.start_byte)
 
+    # A line continuation can run a prefix assignment's value or a here-string's word on
+    # into the nodes after it (`A=x\<newline>y ls`, `cat <<<al\<newline>pha`, #55): the
+    # grammar makes those pieces the command name or arguments, bash reads one word.
+    # Each piece joins the first owner it runs on from; it is walked, but is no word.
+    tails: dict[int, list] = {}
+    late_prefix: list = []  # assignment words the grammar took for arguments
+    pieces_after = sorted(word_nodes + prefix, key=lambda n: n.start_byte)
+    starts = [n.start_byte for n in pieces_after]
+    owners = prefix + [r for r in redirect_nodes if r.type == "herestring_redirect"]
+    taken: set[int] = set()
+    for owner in sorted(owners, key=lambda n: n.start_byte):
+        if owner.id in taken:
+            continue
+        end, k = owner.end_byte, bisect.bisect_left(starts, owner.end_byte)
+        chain = []
+        while k < len(pieces_after) and _touch(walker.source, end, pieces_after[k].start_byte):
+            chain.append(pieces_after[k])
+            end = pieces_after[k].end_byte
+            k += 1
+        if chain:
+            tails[owner.id] = chain
+            taken.update(n.id for n in chain)
+    if taken:
+        name_node = node.child_by_field_name("name")
+        named_taken = name_node is not None and name_node.id in taken
+        word_nodes = [n for n in word_nodes if n.id not in taken]
+        prefix = [n for n in prefix if n.id not in taken]
+        unread.extend(n for owner in tails.values() for n in owner if n.is_named)
+        if named_taken:
+            # Assignment words before the next word are prefixes too (`A=x\<nl>y B=1 ls`);
+            # the first other word is the command.
+            ordered = sorted(word_nodes, key=lambda n: n.start_byte)
+            k = 0
+            while (
+                k < len(ordered)
+                and ordered[k].is_named
+                and _ASSIGNMENT_WORD.match(walker.text(ordered[k]))
+                and not (
+                    k + 1 < len(ordered)
+                    and _touch(walker.source, ordered[k].end_byte, ordered[k + 1].start_byte)
+                )
+            ):
+                k += 1
+            late_prefix = ordered[:k]
+            word_nodes = ordered[k:]
+            unread.extend(late_prefix)
+            has_name = bool(word_nodes)
+        for r in redirect_nodes:
+            if r.id in tails:
+                walker.herestring_ends[r.id] = tails[r.id][-1].end_byte
+
     # Descriptors the tree left as a separate word (`cat 0>&-`). Only a token that is a
     # descriptor by the same test `_descriptor` uses is taken out of the words; any other
     # word written against a redirect (`rm -rf />/dev/null`) stays an argument.
@@ -2211,7 +2266,26 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
     prefix_at: list[int] = []
     for child in prefix:
         prefix_at.append(len(walker.layer.assignments))
-        assignments.append(walker.visit(child, replace(ctx, role=prefix_role), depth + 1))
+        value_from = len(walker.layer.words)
+        record = walker.visit(child, replace(ctx, role=prefix_role), depth + 1)
+        equals = [c for c in child.children if not c.is_named and c.type in ("=", "+=")]
+        if child.id in tails and isinstance(record, Assignment) and equals:
+            # The value runs on into the pieces after it (`A=x\<newline>y ls` sets A=xy).
+            value = make_word(walker.span(equals[0].end_byte, tails[child.id][-1].end_byte))
+            published = walker.layer.words
+            if value_from < len(published) and published[value_from] is record.value:
+                published[value_from] = value  # `_assignment` published the value first
+            joined = replace(record, value=value)
+            walker.layer.assignments[prefix_at[-1]] = joined
+            record = joined
+        assignments.append(record)
+    for child in late_prefix:
+        late, _ = _declared(walker.text(child))
+        if late is not None:
+            late = replace(late, role=prefix_role)
+            prefix_at.append(len(walker.layer.assignments))
+            walker.layer.assignments.append(late)
+            assignments.append(late)
     role = "declaration" if kind == "declaration" else None
     records_of: dict[int, Assignment] = {}  # a word node's own record, by the node's id
     # The part of the walk's list each word node added: its own record first, then those
@@ -2311,14 +2385,18 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
     # Words: tree-sitter splits some bash words in two (`$"x"`); join pieces with no
     # space between them, as bash does.
     words: list[Word] = []
-    if keyword is not None:
-        words.append(make_word(walker.text(keyword)))
     groups: list[list[int]] = []
+    if keyword is not None:
+        # A continuation can run the keyword on into the next word (`export\<newline>foo`
+        # runs `exportfoo`, #55).
+        groups.append([keyword.start_byte, keyword.end_byte])
     for child in sorted(word_nodes + others, key=lambda n: n.start_byte):
         if groups and _touch(walker.source, groups[-1][1], child.start_byte):
             groups[-1][1] = child.end_byte
         else:
             groups.append([child.start_byte, child.end_byte])
+    # With the keyword run on into another word the command is no declaration.
+    not_declaring = keyword is not None and groups[0][1] != keyword.end_byte
     groups.extend([start, end] for start, end in recovered)
     groups.sort()
     for start, end in groups:
@@ -2353,8 +2431,14 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
         walker.note_untrusted("assignment after time, which the walker does not record")
     if kind == "command" and _skip_prefixes(words, _time_reserved(node)) == UNREADABLE:
         walker.note_untrusted("command or builtin prefix with an option the walker cannot read")
-    declarer = 0 if kind == "declaration" else head
+    declarer = 0 if kind == "declaration" and not not_declaring else head
     display_only = declarer is not None and _displays_only(words, declarer)
+    if not_declaring:
+        # `export\<newline>foo A=1` runs `exportfoo`: the operands assign nothing.
+        dropped = {id(a) for a in assignments if a.role == "declaration"}
+        assignments[:] = [a for a in assignments if a.role != "declaration"]
+        layer = walker.layer.assignments
+        layer[own_from:] = [a for a in layer[own_from:] if id(a) not in dropped]
     if head is not None and words[head].text in DECLARATION_BUILTINS and not display_only:
         for word in words[head + 1 :]:
             _declaration_operand(walker, word.source, assignments)
@@ -2828,8 +2912,9 @@ def _herestring_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Red
     descriptor = _descriptor(walker, node)
     pieces = [c for c in node.named_children if c.type != "file_descriptor"]
     word = None
+    end = walker.herestring_ends.pop(node.id, node.end_byte)
     if pieces:
-        word = make_word(walker.span(pieces[0].start_byte, pieces[-1].end_byte))
+        word = make_word(walker.span(pieces[0].start_byte, max(end, pieces[-1].end_byte)))
     # bash appends a newline to a here-string's word.
     feed = Stdin("literal", word.text + "\n") if word is not None and word.literal else UNKNOWN
     if word is not None:
@@ -2842,7 +2927,7 @@ def _herestring_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Red
         readable=word is not None,
         output=False,
         feed=feed,
-        display=walker.text(node),
+        display=walker.span(node.start_byte, max(end, node.end_byte)),
         heredoc_operator=False,
         start=node.start_byte,
     )
@@ -3029,8 +3114,8 @@ def _builtin_head(words: list[Word], time_reserved: bool = True) -> int | None:
     """The index of the literal word bash runs as the command, after any ``command`` /
     ``builtin`` prefixes and their options; None when that word is not literal."""
     i = _skip_prefixes(words, time_reserved)
-    if i is None or i == UNREADABLE or i >= len(words) or not words[i].literal:
-        return None
+    if i is None or i == UNREADABLE or i >= len(words) or not _reads_as_written(words[i]):
+        return None  # `expo\<newline>rt` is read as written (#55)
     if not words[i].source:
         return None
     return i

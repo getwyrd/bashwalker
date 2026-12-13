@@ -23,9 +23,10 @@ tree-sitter-bash is a grammar for editors, not a reimplementation of bash, and i
 forms differently. Each such form found adds a reason to `Walk.untrusted`, and one reason
 is enough to make the whole tree untrusted.
 
-An untrusted tree is itself the worst-case fact (ADR-0008): the walk still reports every
-invocation, word, assignment and redirect as well as it can, but those facts are
-best-effort. A caller must not base a decision on them; refusing the line, or asking about
+An untrusted tree is itself the worst-case fact (ADR-0008): the walk still reports the
+invocations, words, assignments and redirects it finds, as well as it can, but those
+facts are best-effort: one may be wrong, and one may be missing (`coproc` reports
+`coproc` as the command word, not the command bash runs). A caller must not base a decision on them; refusing the line, or asking about
 it, is the expected use. So the walker's promise is about trusted trees: there, every fact
 is proven or reported as the worst case. A wrong fact in an untrusted tree is a precision
 bug (rated Low, like a safe line reported as untrusted; threat model "How we rate

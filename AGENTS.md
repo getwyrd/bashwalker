@@ -69,12 +69,13 @@ agent-specific discipline.
 - **Rate a finding the way [ADR-0005](docs/design/adr/0005-issue-priority-and-automated-triage.md)
   rates an issue**, whoever raised it (`codex review`, a bot, a person): severity from the
   threat model's scale (`.oss-scanner/threat_model.md`, "How we rate severity"), then reach,
-  then the priority table. A reviewer's own P0–P3 is a suggestion; re-rate it this way. In
-  short:
+  then the priority table, then the overrides (ADR-0005 §3; a security or safety bug is at
+  least P1). A reviewer's own P0–P3 is a suggestion; re-rate it this way. In short:
   - a command hidden, or a word bash expands marked literal, in a **trusted** tree:
     critical, so P0 or P1;
-  - another wrong fact that looks proven in a **trusted** tree, an unflagged grammar
-    disagreement, or unbounded work: major, so P1 or P2;
+  - another wrong fact that looks proven in a **trusted** tree, or an unflagged grammar
+    disagreement: a safety check bypassed, so at least P1 by the override;
+  - unbounded work: major, so P1 or P2;
   - a safe line reported as untrusted, or any wrong fact in a tree reported as
     **untrusted** (its facts are best-effort, architecture §8.1): minor, so P2 on common
     input and P3 on unusual input.

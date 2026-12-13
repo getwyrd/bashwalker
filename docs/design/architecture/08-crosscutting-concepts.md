@@ -21,7 +21,18 @@ records the redirect facts it needs.
 
 tree-sitter-bash is a grammar for editors, not a reimplementation of bash, and it reads some
 forms differently. Each such form found adds a reason to `Walk.untrusted`, and one reason
-is enough to make the whole tree untrusted. The reasons come from two places:
+is enough to make the whole tree untrusted.
+
+An untrusted tree is itself the worst-case fact (ADR-0008): the walk still reports the
+invocations, words, assignments and redirects it finds, as well as it can, but those
+facts are best-effort: one may be wrong, and one may be missing (`coproc` reports
+`coproc` as the command word, not the command bash runs). A caller must not base a decision on them; refusing the line, or asking about
+it, is the expected use. So the walker's promise is about trusted trees: there, every fact
+is proven or reported as the worst case. A wrong fact in an untrusted tree is a precision
+bug (rated Low, like a safe line reported as untrusted; threat model "How we rate
+severity"), and so is an untrusted reason on a line the walker could have proven.
+
+The reasons come from two places:
 
 - `untrusted_features()` checks the parse itself: `ERROR` and `MISSING` nodes, extglob,
   backslash-newline, unusual here-docs (also a body the grammar places elsewhere than

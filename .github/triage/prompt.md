@@ -19,7 +19,7 @@ Severity applies to the supported bash versions (5.1 to 5.3), with the line run 
 
 - `critical`: in a tree walk() reports as trusted, a command bash runs is missing from the invocations, or a word bash expands is marked literal. Also a secret that leaks.
 - `major`: another wrong fact that looks proven in a trusted tree (a stdin, a redirect's descriptor or target, an assignment's role), a grammar disagreement that is not flagged, unbounded time or memory, a refusal or other diagnostic that quotes the input, a crash, or ordinary command lines refused.
-- `minor`: wrong behaviour with a workaround, or it degrades in a way the user can see. A fact reported as the worst case that could have been proven (a safe command line reported as untrusted) is minor: callers fail closed.
+- `minor`: wrong behaviour with a workaround, or it degrades in a way the user can see. A fact reported as the worst case that could have been proven (a safe command line reported as untrusted) is minor: callers fail closed. So is a wrong fact in a tree reported as untrusted (walk() returns a non-empty untrusted list): the caller treats that whole walk as the worst case, so its other facts are best-effort.
 - `trivial`: cosmetic, wording, docs, or a test-only gap.
 
 ## Reach: how likely someone hits it

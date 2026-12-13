@@ -189,7 +189,9 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 - **High:** another wrong fact that looks proven in a trusted tree (a stdin, a redirect's
   descriptor or target, an assignment's role), or an unflagged grammar disagreement.
 - **Medium:** unbounded time or memory within the limits; a refusal that quotes the input.
-- **Low:** a fact reported as worst case that could have been proven.
+- **Low:** a fact reported as worst case that could have been proven (a safe line reported
+  as untrusted), or a wrong fact in a tree reported as untrusted: callers treat that whole walk as
+  the worst case, so its other facts are best-effort (architecture §8.1).
 
 A clean reproducer matters more than a severity label. The best form is a failing test in
 the style of the existing ones.

@@ -380,34 +380,14 @@ def test_rule1_assignment_to_an_identifier_is_trusted(command):
     ("echo '${A:=y}' $'${A:=y}' \\${A:=y} \"\\${A:=y}\" # ${A:=y}", []),
     ("cat <<'E'\n${A:=y}\nE", []),
     ("cat <<'${A:=y}'\nx\n${A:=y}\n", []),  # a delimiter is never expanded
-    # A regex's quoted parts are not expanded, though the grammar keeps them in one node.
-    ("[[ a =~ '${A:=y}' ]]", []),
-    ("[[ a =~ x$'${A:=y}' ]]", []),
-    ("[[ a =~ \"'\"x'${A:=y}' ]]", []),
-    ("[[ a =~ ${A[1]} ]]", []),
-    ("[[ a =~ ${A[\"1\"]} ]]", []),  # a quoted number ends where it shows
-    ("[[ a =~ x${A['2']} ]]", []),
-    ("[[ a =~ ${A[\"-1\"]} ]]", []),  # a signed index: the last element
-    ("[[ a =~ ${a[\"1+1\"]} ]]", []),  # one quoted string with no `]`: its end shows
+    ("[[ a =~ \"'\"x'${A:=y}' ]]", []),  # no `${name=` the coarse rule reads
     # bash assigns `_` when asked, but never a positional or special parameter
     # (`${1:=x}`: "cannot assign in this way"; `${1a=x}`: a bad substitution, #100).
     ("echo ${_:=u}", [("_", "default")]),
     ("echo ${1:=z} ${@:=z} ${1a=x}", []),
-    ("[[ a =~ ${1:=v} ]]", []),
     ('[[ a =~ "${A:=y}" ]]', [("A", "default")]),  # parsed as a string with an expansion
     ("[[ a =~ \"'\"${A:=y} ]]", [("A", "default")]),  # a quoted `'` opens no quote
-    ("echo $${A:=y} \"$${A:=y}\"", []),  # `$$` takes the second dollar
     ("echo $$${A:=y}", [("A", "default")]),
-    ("[[ y =~ [$${A:=y}] ]] && [[ y =~ \\$$${A:=y} ]]", []),  # also in a regex node
-    ("[[ a =~ $$'${A:=y}\\'$ ]]", []),  # `$$` then a plain `'…'`, not `$'…'`
-    # In double quotes a pattern word's quotes quote, a default word's are text.
-    ("[[ a =~ x\"${X#'${A:=y}'}\" ]]", []),
-    ("[[ a =~ x\"${X/a/${Y:-'${A:=y}'}}\" ]]", []),
-    ("[[ a =~ ${X:-'${A:=y}'} ]]", []),
-    ("[[ a =~ x\"${a^^'${A:=y}'}\" ]]", []),  # case conversion takes a pattern too
-    ("[[ a =~ x\"${a,'${A:=y}'}\" ]]", []),
-    ("[[ a =~ ${a[\"1\"+1]} ]]", []),  # plain text and quoted strings: the key's end shows
-    ("[[ a =~ ${a[1\"2\"]} ]]", []),
     # Single quotes that quote: unquoted, a pattern operator, a fresh substitution.
     ("echo ${X:-'${A:=y}'} \"${X#'${A:=y}'}\" \"$(: ${X:-'${A:=y}'})\"", []),
     # A `$'…'` that can decode to no `$` or backtick expands nothing.
@@ -422,6 +402,41 @@ def test_writes_through_loops_and_default_expansions_are_reported(command, write
     assert [(a.name, a.role) for a in walked.assignments] == writes, command
     assert all(a.value is None for a in walked.assignments if a.role in ("loop", "default"))
     assert not walked.untrusted, (command, walked.untrusted)
+
+
+@pytest.mark.parametrize("command", [
+    # The grammar keeps a `=~` regex as one text node. The scan of such text does not
+    # copy bash's quoting (#119): a `${name` with a subscript or `=` / `:=` after it makes
+    # the tree untrusted, even where bash assigns nothing. A false positive on unusual
+    # input fails closed (a P3, AGENTS.md).
+    "[[ a =~ '${A:=y}' ]]",
+    "[[ a =~ x$'${A:=y}' ]]",
+    "[[ a =~ ${A[1]} ]]",
+    "[[ a =~ ${A[\"1\"]} ]]",
+    "[[ a =~ x${A['2']} ]]",
+    "[[ a =~ ${a[\"1\"+1]} ]]",
+    "[[ a =~ ${1:=v} ]]",
+    "[[ y =~ [$${A:=y}] ]]",
+    "[[ a =~ x\"${X#'${A:=y}'}\" ]]",
+    "[[ a =~ x\"${a^^'${A:=y}'}\" ]]",
+    "[[ a =~ ${X:-'${A:=y}'} ]]",
+    # `$$` outside a regex: the grammar does not read `${A:=y}` after it as an expansion.
+    "echo $${A:=y}",
+])
+def test_unusual_text_that_may_write_in_an_unparsed_word_fails_closed(command):
+    walked = bashwalker.walk(command)
+    assert "${name:=word} the parser did not read as an expansion" in walked.untrusted
+    assert walked.assignments == []
+
+
+@pytest.mark.parametrize("command", [
+    # Common regexes stay trusted: a plain `${name}`, also with a `=` after its `}`.
+    "[[ $l =~ ^${key}=(.*)$ ]]",
+    "[[ $x =~ ^${prefix}[0-9]+$ ]]",
+    "[[ $x =~ ${A}:=b ]]",
+])
+def test_common_regexes_with_expansions_stay_trusted(command):
+    assert not bashwalker.walk(command).untrusted, command
 
 
 KEPT_QUOTES = "single quotes in a double-quoted ${name:-word}, which bash expands"
@@ -470,16 +485,6 @@ def test_a_quoted_bracket_in_a_key_does_not_end_the_name():
     # quoted `[` hides none. The key is arithmetic on a name, untrusted either way.
     for line, writes in (('echo ${A["]"]:=x}', [("A", "default")]), ('echo ${A["["]}', [])):
         assert [(a.name, a.role) for a in bashwalker.walk(line).assignments] == writes, line
-
-
-def test_the_bracket_map_marks_keys_with_quotes_in_one_pass():
-    # Each key's quotes and backslashes are counted in the pass that pairs its brackets,
-    # so nested keys are not scanned again (#99): -1 marks a key that holds one.
-    from bashwalker.core import _bracket_pairs
-
-    assert _bracket_pairs(b"a[b[c]d]") == {3: 5, 1: 7}
-    assert _bracket_pairs(b"a[b['c']d]") == {3: -1, 1: -1}
-    assert _bracket_pairs(b"a[b[c]\\]]x[") == {3: 5, 1: -1}
 
 
 @pytest.mark.parametrize("line", [

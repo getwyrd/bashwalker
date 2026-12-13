@@ -246,7 +246,8 @@ no value for the last two (#90). Variables bash sets itself as a side effect are
 reported: `BASH_REMATCH` after `=~`, `PIPESTATUS`, `_`, `?` and the other variables bash
 maintains, which a line cannot set to a value of its choosing this way (a line's own
 `${_:=x}` is reported; bash refuses `${1:=x}`, so it is not). A write whose name the walker cannot read (`${!x:=y}`, a `${name:=word}` in
-a `=~` regex, which the grammar reads as text) makes the tree untrusted. Writes a command
+a `=~` regex, which the grammar reads as text; one coarse rule finds it, also where quoting
+hides it from bash, which fails closed, #119) makes the tree untrusted. Writes a command
 makes by its meaning (`read X`, `printf -v X`, `mapfile`, `getopts`) are the caller's to
 judge from the command's words.
 

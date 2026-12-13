@@ -99,6 +99,10 @@ PR number from the payload and posts a fixed comment. A change that adds an
   `REPLY`) and the name in any `${name=word}` or `${name:=word}` are in
   `Walk.assignments`, as `variable_assignment` nodes are; a write whose name the walker
   cannot read (`${!x:=y}`, one in a `=~` regex) gives a non-empty `Walk.untrusted` (#90).
+  In text the grammar leaves unparsed, one coarse match finds these: `${`, an optional `!`,
+  a parameter, then a subscript or `=` / `:=`. It ignores quoting, so it also flags text
+  where bash writes nothing (`[[ a =~ '${A:=y}' ]]`, a subscript read in a regex,
+  `$${A:=y}`); those fail closed (#119).
 - **Quotes bash keeps as text are flagged.** Single quotes in the word of a double-quoted
   `${name:-word}` (`"${X:-'$(id)'}"`), which bash expands inside while the grammar reads
   them as quoting, give a non-empty `Walk.untrusted` (#90).

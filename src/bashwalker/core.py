@@ -993,19 +993,6 @@ def _kept_quotes(root: tree_sitter.Node) -> bool:
     return False
 
 
-def _pid_dollar(source: bytes, i: int) -> bool:
-    """Whether the dollar at ``i`` is the second of a ``$$`` (`$${A:=y}` is the shell's
-    PID and the text `{A:=y}`), also in text the grammar keeps whole (a `=~` regex).
-    Dollars pair up from the first unescaped one of the run; only the last dollar of a
-    run is ever asked about, so the scans add up to the length of the text."""
-    start = i
-    while start > 0 and source[start - 1] == 0x24:
-        start -= 1
-    if _escaped(source, start):
-        start += 1  # `\$` is a literal dollar and pairs with nothing
-    return (i - start) % 2 == 1
-
-
 def _escaped(source: bytes, i: int) -> bool:
     count = 0
     while i - count - 1 >= 0 and source[i - count - 1] == 0x5C:
@@ -1276,66 +1263,6 @@ def _misplaced_heredoc(redirect: tree_sitter.Node, source: bytes) -> str | None:
     return None
 
 
-_PARAMETER_AT = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-]")
-
-
-def _single_quoted_spans(text: bytes) -> list[tuple[int, int]]:
-    """The `'…'` and `$'…'` spans in a text node the grammar does not split into quotes
-    (a `=~` regex) where they quote: outside double quotes and escapes, and in the word
-    of a `${…}` that is unquoted or follows a pattern operator (`"${X#'…'}"`, `^`, `,`). In double
-    quotes a default word's (`"${X:-'…'}"`) or another operator's quotes are text, so
-    their content counts as expanded, the worst case; so does an unclosed quote. One pass
-    with a stack of quote contexts: ``U`` unquoted, ``D`` double-quoted, and a `${…}`
-    whose quotes quote (``Q``) or are text (``T``)."""
-    spans = []
-    stack = [b"U"]
-    i, n = 0, len(text)
-    while i < n:
-        c = text[i : i + 1]
-        top = stack[-1]
-        if c == b"\\":
-            i += 2
-        elif text[i : i + 2] == b"$$":
-            i += 2  # the PID: a quote after it is a plain `'…'` (`$$'…'`)
-        elif text[i : i + 2] == b"${":
-            j = i + 2
-            if text[j : j + 1] in (b"!", b"#") and text[j + 1 : j + 2] not in (b"}", b""):
-                j += 1
-            name = _PARAMETER_AT.match(text, j)
-            j = name.end() if name is not None else j
-            if text[j : j + 1] == b"[":
-                close = text.find(b"]", j)
-                j = close + 1 if close >= 0 else n
-            if top in (b"U", b"Q"):
-                stack.append(b"Q")  # quotes in an unquoted word quote, whatever operator
-            else:
-                # A pattern (`#`, `%`, `/`, and case conversion's `^`, `,`) quotes afresh.
-                pattern = text[j : j + 1] in (b"#", b"%", b"/", b"^", b",")
-                stack.append(b"Q" if pattern else b"T")
-            i = j
-        elif c == b"}" and top in (b"Q", b"T"):
-            stack.pop()
-            i += 1
-        elif c == b'"':
-            if top == b"D":
-                stack.pop()
-            else:
-                stack.append(b"D")
-            i += 1
-        elif top in (b"U", b"Q") and (c == b"'" or text[i : i + 2] == b"$'"):
-            ansi = c == b"$"
-            j = i + 1 + ansi
-            while j < n and text[j : j + 1] != b"'":
-                j += 2 if ansi and text[j : j + 1] == b"\\" else 1
-            if j >= n:
-                break
-            spans.append((i, j + 1))
-            i = j + 1
-        else:
-            i += 1
-    return spans
-
-
 def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]:
     """Rule 1. The features that make the tree untrusted (empty means trusted)."""
     root = tree.root_node
@@ -1458,9 +1385,8 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
         # so the substitution or write in them is not a node.
         note("single quotes in a double-quoted ${name:-word}, which bash expands")
     single, quoted = _masks(root, len(source))
-    # Text bash does not expand beyond single quotes: comments, quoted here-doc bodies,
-    # here-doc delimiters (only quotes are removed from them), and the quoted parts of a
-    # `=~` regex, which the grammar keeps as one text node.
+    # Text bash does not expand beyond single quotes: comments, quoted here-doc bodies and
+    # here-doc delimiters (only quotes are removed from them). All of these are nodes.
     unexpanded = bytearray(single)
     expansions = set()
     for node in _iter_nodes(root):
@@ -1471,13 +1397,7 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
         ):
             width = node.end_byte - node.start_byte
             unexpanded[node.start_byte : node.end_byte] = b"\x01" * width
-        elif node.type == "regex":
-            for begin, stop in _single_quoted_spans(node.text):
-                unexpanded[node.start_byte + begin : node.start_byte + stop] = (
-                    b"\x01" * (stop - begin)
-                )
     unread = "${name:=word} the parser did not read as an expansion"
-    brackets = _bracket_pairs(source) if b"${" in source else {}
     lines: dict[int, int] = {}
     for start, _ in _heredoc_runs(source):
         if quoted[start] or _escaped(source, start):
@@ -1505,11 +1425,14 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
                 and i not in expansions
                 and not unexpanded[i]
                 and not _escaped(source, i)
-                and not _pid_dollar(source, i)
-                and _default_target(source, i, brackets) is not None
+                and _UNPARSED_WRITE.match(source, i)
             ):
                 # `[[ a =~ ${X:=y} ]]`: the grammar reads the regex as text, bash expands
                 # it and assigns X; the walk only sees writes in expansion nodes (#90).
+                # One coarse rule, with no copy of bash's quoting (#119): a `${name` with
+                # a subscript or an assignment operator after it may write. Quoting that
+                # hides it (`'${A:=y}'` in a regex, `$${A:=y}`) is not read, so such a
+                # line is untrusted too, which fails closed.
                 note(unread)
     return tuple(found)
 
@@ -2275,8 +2198,9 @@ def _expansion(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) ->
 
 
 INDIRECT = "!"  # an assignment through a name the walker cannot read (`${!x:=y}`)
-_NAME_AT = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*")
-_SOURCE_AT = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-]")
+# Text the grammar did not parse as an expansion that may write a variable: `${`, an
+# optional `!`, a parameter, then a subscript or `=` / `:=` (#90, #119).
+_UNPARSED_WRITE = re.compile(rb"\$\{!?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])(?:\[|:?=)")
 _MAY_ASSIGN = re.compile(
     rb"\$\{(?:!(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])|[A-Za-z_][A-Za-z0-9_]*)(?:\[|:?=)"
 )
@@ -2315,60 +2239,6 @@ def _expansion_target(source: bytes, node: tree_sitter.Node) -> str | None:
         # is a bad substitution. Neither writes (#100).
         return None
     return name.text.decode("utf-8", "surrogatepass")
-
-
-def _bracket_pairs(source: bytes) -> dict[int, int]:
-    """Each `[` in ``source`` and the `]` that closes it, or -1 when a quote or backslash
-    lies between them, in one pass (Rule 5): nested ranges overlap, so none is scanned
-    again. A `[` that is never closed is left out."""
-    pairs: dict[int, int] = {}
-    stack: list[tuple[int, int]] = []
-    marks = 0  # quotes and backslashes so far
-    for i, byte in enumerate(source):
-        if byte == 0x5B:  # [
-            stack.append((i, marks))
-        elif byte == 0x5D and stack:  # ]
-            opened, before = stack.pop()
-            pairs[opened] = i if marks == before else -1
-        elif byte in (0x5C, 0x27, 0x22):  # \ ' "
-            marks += 1
-    return pairs
-
-
-# A key of plain text and quoted strings with no bracket, escape or expansion in them
-# (`${a["1"+1]}`, `${a[1"2"]}`): no `]` can hide in it, so it ends where it shows. With
-# no `[` or `$` in it, keys never overlap, so the matches add up to the text (Rule 5).
-_QUOTED_KEY = re.compile(
-    rb"""\[(?:[^]["'\\$`]|"[^]["\\$`]*"|'[^]['$`]*')*\]"""
-)
-
-
-def _default_target(source: bytes, start: int, brackets: dict[int, int]) -> str | None:
-    """Read from the text, where the tree shows no expansion: the variable a `${…}`
-    starting at ``start`` assigns, as for ``_expansion_target``. ``brackets`` is
-    ``_bracket_pairs(source)``; a subscript that is never closed, or holds a quote or a
-    backslash, counts as assigning, the worst case."""
-    i = start + 2
-    indirect = source[i : i + 1] == b"!"
-    # Through `!`, a positional or special parameter names the variable too
-    # (`${!1:=x}` assigns the variable `$1` names).
-    name = (_SOURCE_AT if indirect else _NAME_AT).match(source, i + indirect)
-    if name is None:
-        return None  # `${#x}`, `${1}`, `${@}`: bash assigns none of these this way
-    i = name.end()
-    if source[i : i + 1] == b"[":
-        close = brackets.get(i, -1)
-        plain = _QUOTED_KEY.match(source, i) if close < 0 else None
-        if plain is not None:
-            close = plain.end() - 1  # `${A["1"]}`: the quoted key ends where it shows
-        if close < 0:
-            # Never closed, or a key with a quote or escape, which may hold the `]` that
-            # really ends it (`${a[\]]:=x}`): the end is not proven, so it may assign.
-            return INDIRECT if indirect else name.group().decode()
-        i = close + 1
-    if not _assigns_at(source, i):
-        return None
-    return INDIRECT if indirect else name.group().decode()
 
 
 def _case(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:

@@ -2237,6 +2237,10 @@ def _bracket_pairs(source: bytes) -> dict[int, int]:
     return pairs
 
 
+# A key that is a number, quoted or not: no `]` hides in it.
+_QUOTED_NUMBER_KEY = re.compile(rb"""\[(?:"[0-9]+"|'[0-9]+')\]""")
+
+
 def _default_target(source: bytes, start: int, brackets: dict[int, int]) -> str | None:
     """Read from the text, where the tree shows no expansion: the variable a `${…}`
     starting at ``start`` assigns, as for ``_expansion_target``. ``brackets`` is
@@ -2250,6 +2254,9 @@ def _default_target(source: bytes, start: int, brackets: dict[int, int]) -> str 
     i = name.end()
     if source[i : i + 1] == b"[":
         close = brackets.get(i, -1)
+        plain = _QUOTED_NUMBER_KEY.match(source, i) if close < 0 else None
+        if plain is not None:
+            close = plain.end() - 1  # `${A["1"]}`: a quoted number ends where it shows
         if close < 0:
             # Never closed, or a key with a quote or escape, which may hold the `]` that
             # really ends it (`${a[\]]:=x}`): the end is not proven, so it may assign.

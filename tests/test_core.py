@@ -384,6 +384,8 @@ def test_rule1_assignment_to_an_identifier_is_trusted(command):
     ("[[ a =~ x$'${A:=y}' ]]", []),
     ("[[ a =~ \"'\"x'${A:=y}' ]]", []),
     ("[[ a =~ ${A[1]} ]]", []),
+    ("[[ a =~ ${A[\"1\"]} ]]", []),  # a quoted number ends where it shows
+    ("[[ a =~ x${A['2']} ]]", []),
     ('[[ a =~ "${A:=y}" ]]', [("A", "default")]),  # parsed as a string with an expansion
     ("[[ a =~ \"'\"${A:=y} ]]", [("A", "default")]),  # a quoted `'` opens no quote
     ("echo $${A:=y} \"$${A:=y}\"", []),  # `$$` takes the second dollar
@@ -419,6 +421,7 @@ KEPT_QUOTES = "single quotes in a double-quoted ${name:-word}, which bash expand
     # A key whose `]` may be escaped or quoted: where the subscript ends is not proven.
     ("[[ a =~ ${A[\\]]:=y} ]]", "${name:=word} the parser did not read as an expansion"),
     ("[[ a =~ ${A[']']:=y} ]]", "${name:=word} the parser did not read as an expansion"),
+    ("[[ a =~ ${A[\"1\"]:=y} ]]", "${name:=word} the parser did not read as an expansion"),
     # A name the walker cannot read.
     ("echo ${!A:=y}", "${!name:=word}, which assigns a variable the walker cannot name"),
     ("for 1x in a; do :; done", NOT_IDENTIFIER),  # bash refuses the loop

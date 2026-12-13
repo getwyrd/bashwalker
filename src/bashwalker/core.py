@@ -1515,6 +1515,10 @@ class Walker:
         # them under the redirect, bash passes them to the command. Keyed by the
         # redirect's id until the simple command that owns the redirect takes them.
         self.operands: dict[int, list[tuple[int, int]]] = {}
+        # Where a here-string's word ends when the grammar ends it early and the piece it
+        # touches is a separate node (`<<<a<(echo b)`: bash's word is `a/dev/fd/63`), by
+        # the redirect's id.
+        self.herestring_ends: dict[int, int] = {}
         # Where each redirect target starts, so a later redirect's descriptor that is
         # the same token is caught (`>& 2>f`, #82).
         self.target_starts: set[int] = set()
@@ -2411,17 +2415,19 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
             others.append(child)
     redirect_nodes.sort(key=lambda n: n.start_byte)
 
-    # The grammar ends some prefix values early and makes the rest the command name or
-    # arguments (`A=(x)y B=1 printf ok`: `y` is the name), where bash reads one word.
-    # Each piece joins the prefix it touches; it is walked, but is no word. (Line
-    # continuations are removed before parsing, #118, so only pieces that touch join.)
+    # The grammar ends some prefix values and here-string words early and makes the rest
+    # the command name or arguments (`A=(x)y B=1 printf ok`: `y` is the name;
+    # `cat <<<a<(echo b)`), where bash reads one word. Each piece joins the owner it
+    # touches; it is walked, but is no word. (Line continuations are removed before
+    # parsing, #118, so only pieces that touch join.)
     tails: dict[int, list] = {}
     # Assignment words the grammar took for arguments, as (start, end) of the shell word.
     late_prefix: list[tuple[int, int]] = []
     pieces_after = sorted(word_nodes + prefix, key=lambda n: n.start_byte)
     starts = [n.start_byte for n in pieces_after]
+    owners = prefix + [r for r in redirect_nodes if r.type == "herestring_redirect"]
     taken: set[int] = set()
-    for owner in sorted(prefix, key=lambda n: n.start_byte):
+    for owner in sorted(owners, key=lambda n: n.start_byte):
         if owner.id in taken:
             continue
         end, k = owner.end_byte, bisect.bisect_left(starts, owner.end_byte)
@@ -2466,6 +2472,9 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
                 k = j
             word_nodes = ordered[k:]
             has_name = bool(word_nodes)
+        for r in redirect_nodes:
+            if r.id in tails:
+                walker.herestring_ends[r.id] = tails[r.id][-1].end_byte
 
     # Descriptors the tree left as a separate word (`cat 0>&-`). Only a token that is a
     # descriptor by the same test `_descriptor` uses is taken out of the words; any other
@@ -2919,7 +2928,8 @@ def _written_descriptor(walker: Walker, node, descriptor: str | None) -> str:
     child = node.child_by_field_name("descriptor")
     if child is not None:
         return walker.text(child)
-    return walker.span(node.start_byte - len(descriptor.encode()), node.start_byte)
+    width = len(descriptor.encode("utf-8", "surrogatepass"))
+    return walker.span(node.start_byte - width, node.start_byte)
 
 
 def _operator(node) -> str:
@@ -3137,8 +3147,9 @@ def _herestring_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Red
     descriptor = _descriptor(walker, node)
     pieces = [c for c in node.named_children if c.type != "file_descriptor"]
     word = None
+    end = walker.herestring_ends.pop(node.id, node.end_byte)
     if pieces:
-        word = make_word(walker.span(pieces[0].start_byte, pieces[-1].end_byte))
+        word = make_word(walker.span(pieces[0].start_byte, max(end, pieces[-1].end_byte)))
     # bash appends a newline to a here-string's word.
     feed = Stdin("literal", word.text + "\n") if word is not None and word.literal else UNKNOWN
     if word is not None:
@@ -3151,7 +3162,7 @@ def _herestring_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Red
         readable=word is not None,
         output=False,
         feed=feed,
-        display=walker.span(node.start_byte, node.end_byte),
+        display=walker.span(node.start_byte, max(end, node.end_byte)),
         heredoc_operator=False,
         start=walker.position(node.start_byte),
     )

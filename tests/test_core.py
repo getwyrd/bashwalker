@@ -1254,6 +1254,20 @@ def test_normalized_words_keep_their_spelling_and_rule3(line):
         assert line[redirect.start :].startswith(redirect.display[:1]), redirect
 
 
+def test_a_here_string_word_keeps_the_substitution_it_touches():
+    """bash reads `<<<a<(echo b)` as one word (`a/dev/fd/63`); the grammar ends the word
+    at `a`. The touching piece joins it, with no continuation (#118 review)."""
+    walked = bashwalker.walk("cat <<<a<(echo b)")
+    assert [w.text for w in walked.invocations[-1].words] == ["cat"]
+    assert [r.target.text for r in walked.redirects] == ["a<(echo b)"]
+    assert walked.redirects[0].feed.kind == "unknown"
+
+
+def test_a_descriptor_name_with_a_lone_surrogate_is_walked():
+    walked = bashwalker.walk("cat </dev/null {fd[\udc80]}>/dev/null")
+    assert walked.redirects[-1].display.startswith("{fd[")
+
+
 def test_rule5_continuation_removal_is_linear(monkeypatch):
     """#118: finding the continuations looks back over each one's own backslashes, and a
     line of many continuations is walked in time that grows with its length."""

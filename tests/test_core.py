@@ -365,6 +365,24 @@ def test_rule1_assignment_to_an_identifier_is_trusted(command):
     assert NOT_IDENTIFIER not in bashwalker.walk(command).untrusted, command
 
 
+def test_a_word_split_from_a_prefix_value_is_read_whole_before_it_is_a_prefix():
+    """#113: the grammar splits `A=(x)y` and files the words after it as arguments. One
+    with a name that is no bash identifier is the command bash runs (`Aé=1`, bash 5.3.9
+    in the C locale: "command not found"), never a dropped prefix; and since a
+    single-byte locale may read it as a name, the tree is untrusted."""
+    walked = bashwalker.walk("A=(x)y Aé=1 printf ok")
+    assert [w.text for w in walked.invocations[0].words] == ["Aé=1", "printf", "ok"]
+    assert [(a.name, a.role) for a in walked.assignments] == [("A", "prefix")]
+    assert "assignment to a name that is not a bash identifier" in walked.untrusted
+    # Touching pieces with no continuation still recover, trusted.
+    walked = bashwalker.walk("A=(x)y B=1 printf ok")
+    assert [w.text for w in walked.invocations[0].words] == ["printf", "ok"]
+    assert [(a.name, a.value.text, a.role) for a in walked.assignments] == [
+        ("A", "(x)y", "prefix"), ("B", "1", "prefix")
+    ]
+    assert not walked.untrusted
+
+
 @pytest.mark.parametrize("command, writes", [
     # The lines of #90: bash assigns each name, though no `variable_assignment` node does.
     ("for SUDO_PROMPT in x; do :; done", [("SUDO_PROMPT", "loop")]),
@@ -1084,6 +1102,15 @@ def test_a_word_split_by_a_line_continuation_is_one_word():
     assert facts("A=x\\\ny printf ok") == (["printf", "ok"], [("A", "xy", "prefix")])
     assert facts("A=x\\\ny B=1 ls") == (["ls"], [("A", "xy", "prefix"), ("B", "1", "prefix")])
     assert facts("A=x\\\ny") == ([""], [("A", "xy", "standalone")])
+    # Each later word is joined before it is read, and taken as a prefix only when its
+    # whole text is an assignment bash reads (#113, bash 5.3.9 in the C locale).
+    assert facts("A=x\\\ny B=z\\\np printenv A B") == (
+        ["printenv", "A", "B"], [("A", "xy", "prefix"), ("B", "zp", "prefix")]
+    )
+    assert facts("A=x\\\ny B\\\n=1 printenv B") == (
+        ["printenv", "B"], [("A", "xy", "prefix"), ("B", "1", "prefix")]
+    )
+    assert facts("A=x\\\ny 'B=1' printf ok") == (["B=1", "printf", "ok"], [("A", "xy", "prefix")])
     walked = bashwalker.walk("cat <<<al\\\npha x")
     assert [w.text for w in walked.invocations[0].words] == ["cat", "x"]
     assert [r.target.text for r in walked.redirects] == ["alpha"]  # not literal: no feed

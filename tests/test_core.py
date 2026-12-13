@@ -386,6 +386,7 @@ def test_rule1_assignment_to_an_identifier_is_trusted(command):
     ("[[ a =~ ${A[1]} ]]", []),
     ("[[ a =~ ${A[\"1\"]} ]]", []),  # a quoted number ends where it shows
     ("[[ a =~ x${A['2']} ]]", []),
+    ("[[ a =~ ${A[\"-1\"]} ]]", []),  # a signed index: the last element
     ('[[ a =~ "${A:=y}" ]]', [("A", "default")]),  # parsed as a string with an expansion
     ("[[ a =~ \"'\"${A:=y} ]]", [("A", "default")]),  # a quoted `'` opens no quote
     ("echo $${A:=y} \"$${A:=y}\"", []),  # `$$` takes the second dollar

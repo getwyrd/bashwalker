@@ -2237,8 +2237,8 @@ def _bracket_pairs(source: bytes) -> dict[int, int]:
     return pairs
 
 
-# A key that is a number, quoted or not: no `]` hides in it.
-_QUOTED_NUMBER_KEY = re.compile(rb"""\[(?:"[0-9]+"|'[0-9]+')\]""")
+# A key that is a number, signed or not, quoted or not: no `]` hides in it.
+_QUOTED_NUMBER_KEY = re.compile(rb"""\[(?:"[-+]?[0-9]+"|'[-+]?[0-9]+')\]""")
 
 
 def _default_target(source: bytes, start: int, brackets: dict[int, int]) -> str | None:

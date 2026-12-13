@@ -389,6 +389,7 @@ def test_rule1_assignment_to_an_identifier_is_trusted(command):
     ("echo $${A:=y} \"$${A:=y}\"", []),  # `$$` takes the second dollar
     ("echo $$${A:=y}", [("A", "default")]),
     ("[[ y =~ [$${A:=y}] ]] && [[ y =~ \\$$${A:=y} ]]", []),  # also in a regex node
+    ("[[ a =~ $$'${A:=y}\\'$ ]]", []),  # `$$` then a plain `'…'`, not `$'…'`
     # Single quotes that quote: unquoted, a pattern operator, a fresh substitution.
     ("echo ${X:-'${A:=y}'} \"${X#'${A:=y}'}\" \"$(: ${X:-'${A:=y}'})\"", []),
     # A pattern or replacement word reads quotes afresh, also around a nested default.

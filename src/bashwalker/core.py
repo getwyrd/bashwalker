@@ -1241,6 +1241,8 @@ def _single_quoted_spans(text: bytes) -> list[tuple[int, int]]:
             i += 1
         elif c == b'"':
             double, i = True, i + 1
+        elif text[i : i + 2] == b"$$":
+            i += 2  # the PID: a quote after it is a plain `'…'` (`$$'…'`)
         elif c == b"'" or text[i : i + 2] == b"$'":
             ansi = c == b"$"
             j = i + 1 + ansi

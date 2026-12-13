@@ -24,3 +24,4 @@ and its [proposal index](https://github.com/getwyrd/wyrd/blob/main/docs/design/p
 | # | Title | Status |
 |---|-------|--------|
 | [0001](draft/0001-bash-versions.md) | Support several bash versions | draft |
+| [0002](draft/0002-remove-line-continuations-before-parsing.md) | Remove line continuations before parsing, as bash does | draft |

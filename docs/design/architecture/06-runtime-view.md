@@ -24,9 +24,15 @@ sequenceDiagram
     W->>W: size cap (before encoding, then on the bytes)
     W->>G: parse_source(bytes)
     G-->>W: tree
-    W->>R1: features the grammar may misread
+    W->>R1: features the grammar may misread (on the line as written)
     R1-->>W: untrusted reasons (maybe none)
-    W->>V: visit(root)
+    opt the line has line continuations bash removes, and the tree shows all of them
+        W->>W: remove them (offset map), as bash's reader does
+        W->>G: parse_source(joined bytes)
+        G-->>W: tree of the joined line
+        W->>R1: features of the joined tree (added, never removed)
+    end
+    W->>V: visit(root): reads the joined text, publishes the spelling as written
     V-->>W: invocations, assignments, redirects
     W->>W: _check_walk: every node visited, one invocation per simple command
     W->>W: whole-line checks: arithmetic, code variables, substitution text
@@ -41,6 +47,16 @@ reported for an assignment before command words that may all expand to nothing
 (`PATH=x $(true)`, where bash runs no command), and `prefix` only when a literal word proves
 a command runs. Otherwise the caller treats the whole line
 as the worst case for its rules. For example, an interactive shell asks for confirmation, and an agent's guard blocks.
+
+Line continuations (proposal 0002, #118): bash removes an unquoted backslash-newline before
+it splits words, so the walker does too, then parses the joined line and walks that tree.
+It reads meaning from the joined text (a descriptor's digits) and publishes words,
+displays and offsets as written, through an offset map. A continuation in a span the
+first tree keeps (single quotes, a comment, a here-doc), or where no tree shows what bash
+keeps (a `=~` regex, a backtick substitution, a line `_kept_quotes` flags), makes the
+walker walk the line as written instead; in the second case it adds the reason
+"backslash-newline the walker could not remove". Every line with a continuation stays
+untrusted.
 
 ## 6.2 Other important paths
 

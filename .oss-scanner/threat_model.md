@@ -93,8 +93,11 @@ PR number from the payload and posts a fixed comment. A change that adds an
 - **Redirect words bash reads otherwise are flagged.** A word after a close (`>&-`,
   `<&-`), which has no target (`0>&- y` passes `y`), and a descriptor after an escaped
   metacharacter (`\;0>&-` is the word `;0` and a close of stdout) give a non-empty
-  `Walk.untrusted` (#84). So does a descriptor a line continuation runs through
-  (`1\<newline>2>x`, `# 2\<newline>>x`), whose pieces stay words (#55).
+  `Walk.untrusted` (#84). A line continuation is removed before parsing, as bash
+  does (#118): a descriptor it runs through is read (`1\<newline>2>x` is descriptor
+  12), and the line stays untrusted. Where the first tree cannot show what bash keeps
+  (a `=~` regex, a backtick substitution), the line is walked as written and gets its
+  own reason; the scan runs on the line as written, so no reason is dropped.
 - **Assignments to non-identifiers are flagged.** A `NAME=value` word whose name is not a
   bash identifier (`сurl=1 ls`, `1a=1 ls`), which bash runs as the command word, gives a
   non-empty `Walk.untrusted` (#57). So does such a word after a prefix the grammar split

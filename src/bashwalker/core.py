@@ -1039,26 +1039,12 @@ def _escaped(source: bytes, i: int) -> bool:
     return count % 2 == 1
 
 
-_CONTINUATIONS = re.compile(rb"(?:\\\n)+")
-
-
 def _touch(source: bytes, end: int, start: int) -> bool:
     """Whether a piece ending at ``end`` and one starting at ``start`` are one bash word:
-    nothing between them, or only line continuations (`al\\<newline>pha` is `alpha`,
-    #55), whose first backslash is not itself escaped. The grammar splits the word there."""
-    if end == start:
-        return True
-    return (
-        end < start
-        and _CONTINUATIONS.fullmatch(source, end, start) is not None
-        and not _escaped(source, end)
-    )
-
-
-def _uncontinued(text: str) -> str:
-    """``text`` without its line continuations, for a span that holds only ones bash
-    removes (the walker joined its pieces across them, ``_touch``)."""
-    return text.replace("\\\n", "")
+    nothing between them, where the grammar splits a word bash reads whole
+    (`A=(x)y`). Line continuations are removed before parsing (#118), so none lies
+    between the pieces of a word the walker reads."""
+    return end == start
 
 
 def _reads_as_written(word: Word) -> bool:
@@ -1504,8 +1490,22 @@ Handler = Callable[["Walker", tree_sitter.Node, Ctx, int, tuple], object]
 
 
 class Walker:
-    def __init__(self, source: bytes, layer: Walk, limits: Limits = DEFAULT_LIMITS) -> None:
+    def __init__(
+        self,
+        source: bytes,
+        layer: Walk,
+        limits: Limits = DEFAULT_LIMITS,
+        written: bytes | None = None,
+        removed: list[int] | None = None,
+    ) -> None:
+        # The text the tree was parsed from. With line continuations removed (#118) it is
+        # what bash reads: every offset, node text and check works on it. ``written`` is
+        # the line as written, and ``removed`` where in ``source`` each removed
+        # backslash-newline was; ``text``, ``span`` and ``position`` map back to it, so
+        # every fact shows the line as written.
         self.source = source
+        self.written = source if written is None else written
+        self.removed = removed or []
         self.layer = layer
         self.limits = limits
         self.visits: dict[tuple[int, int, int], int] = {}
@@ -1515,9 +1515,6 @@ class Walker:
         # them under the redirect, bash passes them to the command. Keyed by the
         # redirect's id until the simple command that owns the redirect takes them.
         self.operands: dict[int, list[tuple[int, int]]] = {}
-        # Where a here-string's word ends when a line continuation runs it on past the
-        # node (`<<<al\<newline>pha`, #55), by the redirect's id.
-        self.herestring_ends: dict[int, int] = {}
         # Where each redirect target starts, so a later redirect's descriptor that is
         # the same token is caught (`>& 2>f`, #82).
         self.target_starts: set[int] = set()
@@ -1533,10 +1530,26 @@ class Walker:
             self.layer.untrusted += (feature,)
 
     def text(self, node: tree_sitter.Node) -> str:
-        return self.source[node.start_byte : node.end_byte].decode("utf-8", "surrogatepass")
+        return self.span(node.start_byte, node.end_byte)
 
     def span(self, start: int, end: int) -> str:
-        return self.source[start:end].decode("utf-8", "surrogatepass")
+        """The text from ``start`` to ``end`` as written: with the line continuations
+        removed inside it put back (`al\\<newline>pha`), so ``make_word`` reads it as bash
+        does and its parts join to the source."""
+        if not self.removed:
+            return self.source[start:end].decode("utf-8", "surrogatepass")
+        return self.written[self.position(start) : self.position(end, True)].decode(
+            "utf-8", "surrogatepass"
+        )
+
+    def position(self, offset: int, end: bool = False) -> int:
+        """Where ``offset`` of the parsed text is in the line as written. A removed
+        continuation at the offset itself belongs to the text before it at an end, and
+        to the text after it at a start."""
+        if not self.removed:
+            return offset
+        before = (bisect.bisect_left if end else bisect.bisect_right)(self.removed, offset)
+        return offset + 2 * before
 
     def visit(self, node: tree_sitter.Node, ctx: Ctx, depth: int, bound: tuple = ()):
         self.work += 1
@@ -1554,25 +1567,15 @@ class Walker:
 
     # Descriptor written right before a redirect operator that the tree did not attach
     # (`cat 0>&-` parses as the argument `0` and the redirect `>&-`).
-    def adjacent_token(self, start: int) -> tuple[int, str, bool] | None:
-        """The token written right before ``start``, its text as bash reads it (a line
-        continuation inside it removed), and whether a continuation is inside it or
-        between it and ``start`` (`1\\<newline>2>x`, #55)."""
+    def adjacent_token(self, start: int) -> tuple[int, str] | None:
+        """The token written right before ``start`` and its text as bash reads it: from
+        the parsed text, whose line continuations are removed (#118)."""
         source, i = self.source, start
-        while i > 0:
-            if source[i - 1] == 0x0A and i > 1 and source[i - 2] == 0x5C and not _escaped(
-                source, i - 2
-            ):
-                i -= 2
-            elif source[i - 1] not in b" \t\n;&|()<>":
-                i -= 1
-            else:
-                break
-        while source[i : i + 2] == b"\\\n" and i < start:
-            i += 2  # a continuation before the token joins it to nothing
+        while i > 0 and source[i - 1] not in b" \t\n;&|()<>":
+            i -= 1
         if i == start:
             return None
-        return i, _uncontinued(self.span(i, start)), b"\\\n" in self.source[i:start]
+        return i, source[i:start].decode("utf-8", "surrogatepass")
 
     def in_heredoc_run(self, start: int) -> bool:
         """True when ``start`` is inside a ``<<`` run with no descriptor in
@@ -1580,7 +1583,7 @@ class Walker:
         for a, b in self.heredoc_runs:
             if a <= start < b:
                 token = self.adjacent_token(a)
-                return token is None or (token[1] in LOW_FD and not token[2])
+                return token is None or token[1] in LOW_FD
         return False
 
 
@@ -1675,7 +1678,7 @@ def _error(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> Non
                     feed=None,
                     display=text,
                     heredoc_operator=walker.in_heredoc_run(child.start_byte),
-                    start=child.start_byte,
+                    start=walker.position(child.start_byte),
                 )
             )
     _children(walker, node, ctx, depth, bound)
@@ -1806,7 +1809,7 @@ def _test_command(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ())
             feed=None,
             display=walker.span(token.start_byte, end),
             heredoc_operator=False,
-            start=token.start_byte,
+            start=walker.position(token.start_byte),
             in_test=True,
         )
         walker.layer.redirects.append(record)
@@ -2408,18 +2411,17 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
             others.append(child)
     redirect_nodes.sort(key=lambda n: n.start_byte)
 
-    # A line continuation can run a prefix assignment's value or a here-string's word on
-    # into the nodes after it (`A=x\<newline>y ls`, `cat <<<al\<newline>pha`, #55): the
-    # grammar makes those pieces the command name or arguments, bash reads one word.
-    # Each piece joins the first owner it runs on from; it is walked, but is no word.
+    # The grammar ends some prefix values early and makes the rest the command name or
+    # arguments (`A=(x)y B=1 printf ok`: `y` is the name), where bash reads one word.
+    # Each piece joins the prefix it touches; it is walked, but is no word. (Line
+    # continuations are removed before parsing, #118, so only pieces that touch join.)
     tails: dict[int, list] = {}
     # Assignment words the grammar took for arguments, as (start, end) of the shell word.
     late_prefix: list[tuple[int, int]] = []
     pieces_after = sorted(word_nodes + prefix, key=lambda n: n.start_byte)
     starts = [n.start_byte for n in pieces_after]
-    owners = prefix + [r for r in redirect_nodes if r.type == "herestring_redirect"]
     taken: set[int] = set()
-    for owner in sorted(owners, key=lambda n: n.start_byte):
+    for owner in sorted(prefix, key=lambda n: n.start_byte):
         if owner.id in taken:
             continue
         end, k = owner.end_byte, bisect.bisect_left(starts, owner.end_byte)
@@ -2464,9 +2466,6 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
                 k = j
             word_nodes = ordered[k:]
             has_name = bool(word_nodes)
-        for r in redirect_nodes:
-            if r.id in tails:
-                walker.herestring_ends[r.id] = tails[r.id][-1].end_byte
 
     # Descriptors the tree left as a separate word (`cat 0>&-`). Only a token that is a
     # descriptor by the same test `_descriptor` uses is taken out of the words; any other
@@ -2477,9 +2476,7 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
             continue
         if _operator(r) not in NO_DESCRIPTOR_OPERATORS:
             token = walker.adjacent_token(r.start_byte)
-            # A token a continuation runs through is not taken out: `_descriptor` makes
-            # the tree untrusted and its pieces stay words.
-            if token is not None and not token[2] and _is_descriptor_token(token[1]):
+            if token is not None and _is_descriptor_token(token[1]):
                 fd_tokens.add((token[0], r.start_byte))
     fd_words = [w for w in word_nodes if (w.start_byte, w.end_byte) in fd_tokens]
     word_nodes = [w for w in word_nodes if (w.start_byte, w.end_byte) not in fd_tokens]
@@ -2891,7 +2888,8 @@ def _target_taken_as_descriptor(walker: Walker, start: int) -> None:
 def _descriptor(walker: Walker, node) -> str | None:
     child = node.child_by_field_name("descriptor")
     if child is not None:
-        text = walker.text(child)
+        # The number bash reads, from the parsed text: `1\<newline>2>x` is descriptor 12.
+        text = _node_text(child)
         _target_taken_as_descriptor(walker, child.start_byte)
         if not _is_descriptor_token(text):
             # `echo y 2147483648>&2`: bash reads a number past INT_MAX as a word, which the
@@ -2903,13 +2901,6 @@ def _descriptor(walker: Walker, node) -> str | None:
     token = walker.adjacent_token(node.start_byte)
     if token is None or not _is_descriptor_token(token[1]):
         return None
-    if token[2]:
-        # `1\<newline>2>x` is descriptor 12 to bash; but whether the backslash ends a
-        # comment (`# 2\<newline>>x`), follows an escaped blank or ends the target of
-        # the redirect before is not proven by a byte scan, so the tree is untrusted
-        # (#55).
-        walker.note_untrusted("redirect descriptor split by a line continuation")
-        return None
     if token[0] > 0 and _escaped(walker.source, token[0] - 1):
         # `\;0>&-`, `a\ 2>x`: an escaped metacharacter is no word boundary, so bash reads
         # the digits as the end of a word and the redirect on its default descriptor. The
@@ -2918,6 +2909,17 @@ def _descriptor(walker: Walker, node) -> str | None:
         return None
     _target_taken_as_descriptor(walker, token[0])
     return token[1]
+
+
+def _written_descriptor(walker: Walker, node, descriptor: str | None) -> str:
+    """The descriptor of a redirect as written, for its display: its node, or the token
+    just before the redirect (`_descriptor`), with any removed continuation put back."""
+    if descriptor is None:
+        return ""
+    child = node.child_by_field_name("descriptor")
+    if child is not None:
+        return walker.text(child)
+    return walker.span(node.start_byte - len(descriptor.encode()), node.start_byte)
 
 
 def _operator(node) -> str:
@@ -2950,12 +2952,8 @@ def _redirect_operands(walker: Walker, spans, floor: int) -> list[tuple[int, int
         if not _metachar_or_edge(source, a - 1):
             # `</x<CR>0>y`: bash reads `/x<CR>0` as one word, the grammar two.
             walker.note_untrusted("redirect operand the parser split where bash does not")
-        # A token a continuation runs through stays a word (`{fd[1\\<newline>2]}>x`):
-        # `_descriptor` reads no descriptor from it and makes the tree untrusted (#55).
-        if (
-            source[b : b + 1] in (b"<", b">")
-            and _is_descriptor_token(walker.span(a, b))
-            and b"\\\n" not in source[a:b]
+        if source[b : b + 1] in (b"<", b">") and _is_descriptor_token(
+            source[a:b].decode("utf-8", "surrogatepass")
         ):
             if _skipped_word_before(source, a, floor):
                 walker.note_untrusted("redirect operand the parser split where bash does not")
@@ -3034,9 +3032,9 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
         readable=readable,
         output=_is_output(descriptor, operator, "file_redirect"),
         feed=None,
-        display=(descriptor or "") + walker.span(op_start, display_end),
+        display=_written_descriptor(walker, node, descriptor) + walker.span(op_start, display_end),
         heredoc_operator=walker.in_heredoc_run(op_start),
-        start=node.start_byte,
+        start=walker.position(node.start_byte),
         relative=readable and _is_relative_target(operator, target),
     )
     words = _redirect_operands(walker, operands, spans[0][1]) if operands else []
@@ -3117,11 +3115,11 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
         readable=True,
         output=False,
         feed=feed,
-        display=(descriptor or "")
+        display=_written_descriptor(walker, node, descriptor)
         + operator
         + (walker.text(delimiter) if delimiter else ""),
         heredoc_operator=True,
-        start=node.start_byte,
+        start=walker.position(node.start_byte),
     )
     if arguments:
         if not all(_metachar_or_edge(walker.source, a - 1) and _metachar_or_edge(walker.source, b)
@@ -3139,9 +3137,8 @@ def _herestring_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Red
     descriptor = _descriptor(walker, node)
     pieces = [c for c in node.named_children if c.type != "file_descriptor"]
     word = None
-    end = walker.herestring_ends.pop(node.id, node.end_byte)
     if pieces:
-        word = make_word(walker.span(pieces[0].start_byte, max(end, pieces[-1].end_byte)))
+        word = make_word(walker.span(pieces[0].start_byte, pieces[-1].end_byte))
     # bash appends a newline to a here-string's word.
     feed = Stdin("literal", word.text + "\n") if word is not None and word.literal else UNKNOWN
     if word is not None:
@@ -3154,9 +3151,9 @@ def _herestring_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Red
         readable=word is not None,
         output=False,
         feed=feed,
-        display=walker.span(node.start_byte, max(end, node.end_byte)),
+        display=walker.span(node.start_byte, node.end_byte),
         heredoc_operator=False,
-        start=node.start_byte,
+        start=walker.position(node.start_byte),
     )
     walker.layer.redirects.append(record)
     return [record]
@@ -3209,6 +3206,95 @@ def _check_walk(tree: tree_sitter.Tree, walker: Walker) -> None:
         raise ParseRefused("a simple command gave no invocation")
 
 
+# Where a backslash-newline stays text, or where the first tree may not show what bash
+# keeps (proposal 0002): with a continuation in one, the line is walked as written.
+_KEPT_SPANS = frozenset((
+    "raw_string", "ansi_c_string", "comment", "heredoc_body", "heredoc_start", "heredoc_end",
+))
+UNREMOVED = "backslash-newline the walker could not remove"
+
+
+def _continuations(source: bytes) -> list[int]:
+    """Where each line continuation starts: a backslash-newline whose backslash is not
+    itself escaped. Each check looks back over its own run of backslashes only (Rule 5)."""
+    found = []
+    i = source.find(b"\\\n")
+    while i >= 0:
+        if not _escaped(source, i):
+            found.append(i)
+        i = source.find(b"\\\n", i + 1)
+    return found
+
+
+def _continuation_in(
+    root: tree_sitter.Node, at: list[int], removed: bool = False
+) -> tuple[bool, bool]:
+    """Whether a continuation at ``at`` (sorted offsets) lies in a span the tree keeps, and
+    whether one lies where the tree cannot show what bash keeps: a `=~` regex, a backtick
+    substitution, which bash reads after removing a level of backslashes, or a line with
+    single quotes bash keeps as text (``_kept_quotes``). One pass, a search per node.
+
+    With ``removed``, ``at`` are where removed pairs were in the joined text: a pair at a
+    node's first byte stood before the node (`al\\<newline>'pha'`), and one right after the
+    `$` of a `$'…'` stood between `$` and the quote (`$\\<newline>'\\x41'` is `$'\\x41'`), so
+    a pair is inside only past the node's opener."""
+    kept = unclear = False
+    for node in _iter_nodes(root):
+        if node.type in _KEPT_SPANS:
+            hit = True
+        elif node.type == "regex" or _backtick_body(node) is not None:
+            hit = False
+        else:
+            continue
+        inside = node.start_byte
+        if removed:
+            inside += 2 if node.type == "ansi_c_string" else 1
+        k = bisect.bisect_left(at, inside)
+        if k < len(at) and at[k] < node.end_byte:
+            if hit:
+                kept = True
+            else:
+                unclear = True
+    if at and _kept_quotes(root):
+        unclear = True
+    return kept, unclear
+
+
+def _normalized(
+    tree: tree_sitter.Tree, data: bytes
+) -> tuple[tree_sitter.Tree, bytes, list[int]] | str | None:
+    """The line with its continuations removed, as bash's reader does (#118, proposal
+    0002): the tree parsed from it, the text, and where in that text each removed pair
+    was. None when the line has no continuation, or when a continuation lies in a span the
+    tree keeps (single quotes, a comment, a here-doc): bash keeps it, and the line is
+    walked as written. ``UNREMOVED`` when the line is walked as written because no tree
+    shows what bash keeps (a regex, a backtick substitution, ``_kept_quotes``), or the
+    joined tree puts a removed pair in such a span or places its here-docs otherwise: the
+    line then needs that reason."""
+    at = _continuations(data)
+    if not at:
+        return None
+    kept, unclear = _continuation_in(tree.root_node, at)
+    if unclear:
+        return UNREMOVED
+    if kept:
+        return None
+    pieces, last = [], 0
+    for i in at:
+        pieces.append(data[last:i])
+        last = i + 2
+    pieces.append(data[last:])
+    text = b"".join(pieces)
+    removed = [i - 2 * k for k, i in enumerate(at)]
+    joined = parse_source(text)
+    kept, unclear = _continuation_in(joined.root_node, removed, removed=True)
+    heredocs = [sum(1 for n in _iter_nodes(t.root_node) if n.type == "heredoc_redirect")
+                for t in (tree, joined)]
+    if kept or unclear or heredocs[0] != heredocs[1]:
+        return UNREMOVED
+    return joined, text, removed
+
+
 def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
     """Parse and walk ``source``. Raises ``ParseRefused`` when a fact cannot be proven
     (Rule 2) or a limit is exceeded (Rule 5); the size cap is checked before parsing."""
@@ -3221,8 +3307,20 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
     if len(data) > limits.max_input_bytes:
         raise refused
     tree = parse_source(data)
-    layer = Walk(untrusted=untrusted_features(tree, data))
-    walker = Walker(data, layer, limits)
+    # The scan runs on the line as written on every path, so removing continuations never
+    # drops a reason (proposal 0002).
+    found = untrusted_features(tree, data)
+    normalized = _normalized(tree, data)
+    if isinstance(normalized, tuple):
+        tree, text, removed = normalized
+        found += tuple(r for r in untrusted_features(tree, text) if r not in found)
+        layer = Walk(untrusted=found)
+        walker = Walker(text, layer, limits, written=data, removed=removed)
+    else:
+        if normalized == UNREMOVED and UNREMOVED not in found:
+            found += (UNREMOVED,)
+        layer = Walk(untrusted=found)
+        walker = Walker(data, layer, limits)
     walker.visit(tree.root_node, Ctx(stdin=TERMINAL), 0)
     _check_walk(tree, walker)
     # A line continuation outside single quotes (`OPT\<newline>IND=$X`): bash joins the

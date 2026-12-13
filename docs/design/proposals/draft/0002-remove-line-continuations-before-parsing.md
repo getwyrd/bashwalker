@@ -72,7 +72,9 @@ Normalize the line the way bash's reader does, then parse and walk the result.
    `\<newline>` lies in:**
    - a span the first tree keeps (single quotes, `$'…'`, a comment, a quoted here-doc body);
    - a `regex` node;
-   - a backtick substitution;
+   - a backtick substitution, whatever the backslash parity: bash removes one level of
+     backslashes there first, so `\\<newline>` in backticks reaches the inner command as
+     `\<newline>` (a second instance of #122);
    - or `_kept_quotes` flags the line.
 
    Instead, it walks the first tree as written. For the last three (a regex node, a backtick
@@ -101,14 +103,20 @@ Normalize the line the way bash's reader does, then parse and walk the result.
    **Word parts and the literal flag.** A word's parts are mapped back too, so the parts'
    sources still join into the word's source. A part whose span held a removed continuation
    is not literal, and nor is its word. So `echo al\<newline>pha` gives `alpha`, not literal,
-   as `lex_word` does today. Rule 3 holds: a word is literal only when all its parts are.
+   as `lex_word` does today. A continuation removed exactly between two parts
+   (`echo al\<newline>'pha'`) belongs to neither. It becomes a part of its own: no text,
+   source `\<newline>`, not literal. So the parts still join into the raw source, and the
+   word is not literal. Rule 3 holds: a word is literal only when all its parts are.
 
    **Check the second tree.** No removed position may fall inside a comment, single-quoted
    text, or a quoted here-doc body of the second tree, and its here-docs must match the
    first's. If the check fails, fall back to the first tree, as above. Both checks are
    linear.
-4. **Trust stays as now, on both paths.** The scan's "backslash-newline" reason is kept
-   unchanged. It is coarse: it fires on any `\<newline>` outside single quotes, so also on
+4. **Normalization never makes a line more trusted.** The scan runs on the raw tree and
+   bytes, as today, on both paths: a scan of the normalized text could not see the pairs it
+   removed. A fallback may add reasons, and the backtick case does (it is trusted today
+   and wrongly so, #122). No reason the raw scan gives is dropped. The scan's
+   "backslash-newline" reason is kept unchanged. It is coarse: it fires on any `\<newline>` outside single quotes, so also on
    pairs bash keeps as text (in a quoted here-doc body, after an escaped backslash
    `\\<newline>`). This proposal changes facts, not trust decisions: those lines stay
    untrusted. A test pins the verdict for each. A word that held a continuation stays
@@ -143,10 +151,12 @@ The work budget counts walk nodes, as now; the extra parse, like the first, is n
 - **Keep rejoining after the parse** (today). Every grammar field is a boundary a continuation
   can cross. The code grows with each one found, and it is where the newest bugs are, some of
   them on trusted lines.
-- **Restrict the rejoining to real continuations.** Make the cross-field code join only pieces
-  separated by `\<newline>`, not pieces that touch. This is a small fix for #113 and #114. It
-  keeps the rest of the class open, and every new boundary still needs its own code.
-  Worth doing first, as the bug fix for #113, whichever way this proposal goes.
+- **Fix #113 and #114 alone.** Targeted fixes for the trusted-line bugs: check that a word
+  recovered as an assignment is one (#113), and recover the command name from words filed
+  under redirects (#114). Each fix keeps the touching-node recovery that trusted lines
+  need (`A=(x)y B=1 printf ok`, step 5). They leave the rest of the class open, and every new
+  boundary still needs its own code. Worth doing first, as the bug fixes, whichever way this
+  proposal goes.
 - **Refuse any line with a continuation** (`ParseRefused`). Simple, but callers lose the facts
   of common multi-line commands written with `\`, which they can show in a confirmation today.
 - **Patch the grammar.** tree-sitter-bash's scanner would need bash's reader semantics. That
@@ -172,7 +182,10 @@ The work budget counts walk nodes, as now; the extra parse, like the first, is n
   The comment case carries the scan's existing "backslash-newline", which already fires
   there.
 - For every normalized word, the part sources join into the word source, and the word is
-  literal only when all its parts are.
+  literal only when all its parts are. That includes a continuation at a part boundary
+  (`echo al\<newline>'pha'`).
+- The backtick fallback fires on both parities (`'a\<newline>b'` and `'a\\<newline>b'` in
+  backticks), and both are untrusted.
 - The open follow-ups of this class (#103, #105, #108, #110, #113–#116) each get a test, and
   are closed or shown not to apply.
 - The continuation-only code listed in step 5 is gone.

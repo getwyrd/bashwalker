@@ -2363,7 +2363,8 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
     # grammar makes those pieces the command name or arguments, bash reads one word.
     # Each piece joins the first owner it runs on from; it is walked, but is no word.
     tails: dict[int, list] = {}
-    late_prefix: list = []  # assignment words the grammar took for arguments
+    # Assignment words the grammar took for arguments, as (start, end) of the shell word.
+    late_prefix: list[tuple[int, int]] = []
     pieces_after = sorted(word_nodes + prefix, key=lambda n: n.start_byte)
     starts = [n.start_byte for n in pieces_after]
     owners = prefix + [r for r in redirect_nodes if r.type == "herestring_redirect"]
@@ -2388,22 +2389,30 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
         unread.extend(n for owner in tails.values() for n in owner if n.is_named)
         if named_taken:
             # Assignment words before the next word are prefixes too (`A=x\<nl>y B=1 ls`);
-            # the first other word is the command.
+            # the first other word is the command. A shell word may be several nodes
+            # (`B=z\<nl>p`), so the touching nodes are grouped first, and a group is taken
+            # only once its whole text is an assignment bash reads (#113).
             ordered = sorted(word_nodes, key=lambda n: n.start_byte)
             k = 0
-            while (
-                k < len(ordered)
-                and ordered[k].is_named
-                and _ASSIGNMENT_WORD.match(walker.text(ordered[k]))
-                and not (
-                    k + 1 < len(ordered)
-                    and _touch(walker.source, ordered[k].end_byte, ordered[k + 1].start_byte)
-                )
-            ):
-                k += 1
-            late_prefix = ordered[:k]
+            while k < len(ordered) and ordered[k].is_named:
+                j = k + 1
+                while j < len(ordered) and _touch(
+                    walker.source, ordered[j - 1].end_byte, ordered[j].start_byte
+                ):
+                    j += 1
+                # Only continuations can lie inside a group: bash removes them first.
+                text = walker.span(ordered[k].start_byte, ordered[j - 1].end_byte)
+                text = text.replace("\\\n", "")
+                if not _PREFIX_ASSIGNMENT.match(text):
+                    if _ASSIGNMENT_WORD.match(text):
+                        # `Aé=1`: bash runs it as the command in the C locale, but a
+                        # single-byte locale may make the name a word (§14, #57).
+                        walker.note_untrusted("assignment to a name that is not a bash identifier")
+                    break
+                late_prefix.append((ordered[k].start_byte, ordered[j - 1].end_byte))
+                unread.extend(ordered[k:j])
+                k = j
             word_nodes = ordered[k:]
-            unread.extend(late_prefix)
             has_name = bool(word_nodes)
         for r in redirect_nodes:
             if r.id in tails:
@@ -2447,8 +2456,8 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
             walker.layer.assignments[prefix_at[-1]] = joined
             record = joined
         assignments.append(record)
-    for child in late_prefix:
-        late, _ = _declared(walker.text(child))
+    for start, end in late_prefix:
+        late, _ = _declared(walker.span(start, end))
         if late is not None:
             late = replace(late, role=prefix_role)
             prefix_at.append(len(walker.layer.assignments))
@@ -3295,6 +3304,9 @@ UNREADABLE = -1
 
 
 _ASSIGNMENT_WORD = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
+# A word bash reads as an assignment before the command: an identifier, written as it
+# is (no quote or escape in it), then an optional subscript and `=` or `+=`.
+_PREFIX_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=", re.ASCII)
 
 
 def _assigns_after_time(words: list[Word], time_reserved: bool) -> bool:

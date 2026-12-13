@@ -90,7 +90,8 @@ PR number from the payload and posts a fixed comment. A change that adds an
 - **Redirect words bash reads otherwise are flagged.** A word after a close (`>&-`,
   `<&-`), which has no target (`0>&- y` passes `y`), and a descriptor after an escaped
   metacharacter (`\;0>&-` is the word `;0` and a close of stdout) give a non-empty
-  `Walk.untrusted` (#84).
+  `Walk.untrusted` (#84). So does a descriptor a line continuation runs through
+  (`1\<newline>2>x`, `# 2\<newline>>x`), whose pieces stay words (#55).
 - **Assignments to non-identifiers are flagged.** A `NAME=value` word whose name is not a
   bash identifier (`сurl=1 ls`, `1a=1 ls`), which bash runs as the command word, gives a
   non-empty `Walk.untrusted` (#57).

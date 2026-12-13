@@ -33,7 +33,8 @@ is enough to make the whole tree untrusted. The reasons come from two places:
   whitespace, and the other parser-level forms in §14.5. A backslash-newline still gives
   the words as bash reads them where the grammar only splits a word there: pieces with
   nothing but line continuations between them are one word (`al\<newline>pha` is
-  `alpha`, its source as written and not literal), as pieces that touch are (#55).
+  `alpha`, its source as written and not literal), as pieces that touch are; a redirect
+  descriptor a continuation runs through is not read, and the tree is untrusted (#55).
 - `walk()` adds the reasons that need the whole walk: arithmetic (below), a variable bash
   runs as code (`PS4`, `PROMPT_COMMAND`, …), an option that changes how bash reads the
   line (`set -H`, `set -o posix`, `set -k`, `shopt -u interactive_comments`, a write to

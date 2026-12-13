@@ -32,7 +32,6 @@ that has already run other lines, they do not hold.
 
 from __future__ import annotations
 
-import bisect
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
@@ -1390,9 +1389,10 @@ class Walker:
 
     # Descriptor written right before a redirect operator that the tree did not attach
     # (`cat 0>&-` parses as the argument `0` and the redirect `>&-`).
-    def adjacent_token(self, start: int) -> tuple[int, str] | None:
-        """The token written right before ``start`` and its text as bash reads it: a line
-        continuation inside it is removed (`1\\<newline>2>x` is descriptor 12, #55)."""
+    def adjacent_token(self, start: int) -> tuple[int, str, bool] | None:
+        """The token written right before ``start``, its text as bash reads it (a line
+        continuation inside it removed), and whether a continuation is inside it or
+        between it and ``start`` (`1\\<newline>2>x`, #55)."""
         source, i = self.source, start
         while i > 0:
             if source[i - 1] == 0x0A and i > 1 and source[i - 2] == 0x5C and not _escaped(
@@ -1407,7 +1407,7 @@ class Walker:
             i += 2  # a continuation before the token joins it to nothing
         if i == start:
             return None
-        return i, _uncontinued(self.span(i, start))
+        return i, _uncontinued(self.span(i, start)), b"\\\n" in self.source[i:start]
 
     def in_heredoc_run(self, start: int) -> bool:
         """True when ``start`` is inside a ``<<`` run with no descriptor in
@@ -1415,7 +1415,7 @@ class Walker:
         for a, b in self.heredoc_runs:
             if a <= start < b:
                 token = self.adjacent_token(a)
-                return token is None or token[1] in LOW_FD
+                return token is None or (token[1] in LOW_FD and not token[2])
         return False
 
 
@@ -2187,21 +2187,12 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
             continue
         if _operator(r) not in NO_DESCRIPTOR_OPERATORS:
             token = walker.adjacent_token(r.start_byte)
-            if token is not None and _is_descriptor_token(token[1]):
+            # A token a continuation runs through is not taken out: `_descriptor` makes
+            # the tree untrusted and its pieces stay words.
+            if token is not None and not token[2] and _is_descriptor_token(token[1]):
                 fd_tokens.add((token[0], r.start_byte))
-    # A token may be several nodes the grammar split at a line continuation (`1\<newline>2>x`,
-    # #55): every node inside its span is part of it. Nothing else lies there.
-    # The tokens end at distinct redirects and do not overlap, so one bisect finds the
-    # only token a node may lie in (Rule 5).
-    fd_spans = sorted(fd_tokens)
-    fd_starts = [start for start, _ in fd_spans]
-
-    def in_fd_token(w) -> bool:
-        k = bisect.bisect_right(fd_starts, w.start_byte) - 1
-        return k >= 0 and w.end_byte <= fd_spans[k][1]
-
-    fd_words = [w for w in word_nodes if in_fd_token(w)]
-    word_nodes = [w for w in word_nodes if not in_fd_token(w)]
+    fd_words = [w for w in word_nodes if (w.start_byte, w.end_byte) in fd_tokens]
+    word_nodes = [w for w in word_nodes if (w.start_byte, w.end_byte) not in fd_tokens]
 
     # With no command word (`PATH=x >/dev/null`) the assignment is not a one-command
     # prefix: bash keeps it in the shell, so it is standalone.
@@ -2543,6 +2534,13 @@ def _descriptor(walker: Walker, node) -> str | None:
     token = walker.adjacent_token(node.start_byte)
     if token is None or not _is_descriptor_token(token[1]):
         return None
+    if token[2]:
+        # `1\<newline>2>x` is descriptor 12 to bash; but whether the backslash ends a
+        # comment (`# 2\<newline>>x`), follows an escaped blank or ends the target of
+        # the redirect before is not proven by a byte scan, so the tree is untrusted
+        # (#55).
+        walker.note_untrusted("redirect descriptor split by a line continuation")
+        return None
     if token[0] > 0 and _escaped(walker.source, token[0] - 1):
         # `\;0>&-`, `a\ 2>x`: an escaped metacharacter is no word boundary, so bash reads
         # the digits as the end of a word and the redirect on its default descriptor. The
@@ -2583,9 +2581,7 @@ def _redirect_operands(walker: Walker, spans, floor: int) -> list[tuple[int, int
         if not _metachar_or_edge(source, a - 1):
             # `</x<CR>0>y`: bash reads `/x<CR>0` as one word, the grammar two.
             walker.note_untrusted("redirect operand the parser split where bash does not")
-        if source[b : b + 1] in (b"<", b">") and _is_descriptor_token(
-            _uncontinued(walker.span(a, b))
-        ):
+        if source[b : b + 1] in (b"<", b">") and _is_descriptor_token(walker.span(a, b)):
             if _skipped_word_before(source, a, floor):
                 walker.note_untrusted("redirect operand the parser split where bash does not")
             floor = b

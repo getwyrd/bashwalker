@@ -876,12 +876,24 @@ def test_a_word_split_by_a_line_continuation_is_one_word():
     # prefix of `echo`.
     walked = bashwalker.walk("A=1 ec\\\nho")
     assert [(a.name, a.role) for a in walked.assignments] == [("A", "prefix")]
-    # A descriptor split by a continuation is one descriptor (`12`), not a word.
-    for line, fd in (("cat </dev/null 1\\\n2>/dev/null", "12"), ("cat 1\\\n2>/x", "12"),
-                     ("cat \\\n2>/x", "2")):
+    # A descriptor a continuation runs through (`1\\<newline>2>x` is descriptor 12) is
+    # not read: whether the backslash ends a comment, follows an escaped blank or ends
+    # the target before is not proven, so the tree is untrusted and no word is lost.
+    for line, words_left in (
+        ("cat 1\\\n2>/x", ["cat", "12"]),
+        ("cat </dev/null 1\\\n2>/dev/null", ["cat", "12"]),
+        ("echo ok # 2\\\n>out", ["echo", "ok"]),  # bash: a comment, then `>out`
+        ("cat a\\ \\\n2\\\n>out", ["cat", "a 2"]),  # bash: the argument `a 2`
+        ("cat <in 2\\\n>out", ["cat"]),  # bash: descriptor 2
+        ("printf ok >2\\\n>out", ["printf", "ok"]),  # bash: the file `2`, then `>out`
+    ):
         walked = bashwalker.walk(line)
-        assert [w.text for w in walked.invocations[0].words] == ["cat"], line
-        assert walked.redirects[-1].descriptor == fd, line
+        assert "redirect descriptor split by a line continuation" in walked.untrusted, line
+        assert [w.text for w in walked.invocations[0].words][: len(words_left)] == words_left
+    # A continuation before the token joins it to nothing: `2` is the descriptor.
+    walked = bashwalker.walk("cat \\\n2>/x")
+    assert [w.text for w in walked.invocations[0].words] == ["cat"]
+    assert walked.redirects[-1].descriptor == "2"
     # An option split by a continuation is still read: `-px` only displays.
     assert bashwalker.walk("declare -p\\\nx A=1").assignments == []
     # Controls: a quoted newline is part of the word, not a continuation; an escaped

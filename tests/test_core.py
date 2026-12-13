@@ -439,6 +439,17 @@ def test_unusual_text_that_may_write_in_an_unparsed_word_fails_closed(command):
     assert walked.assignments == []
 
 
+def test_double_quoted_backticks_are_found_in_one_pass():
+    """#122: the backtick substitutions in double quotes, up to the nearest substitution."""
+    from bashwalker.core import _double_quoted_backticks, _iter_nodes, parse_source
+
+    tree = parse_source(b'echo "`a`" `b` "$(echo `c`)" "${x:+`d`}"')
+    marked = {
+        n.text for n in _iter_nodes(tree.root_node) if n.id in _double_quoted_backticks(tree.root_node)
+    }
+    assert marked == {b"`a`", b"`d`"}
+
+
 @pytest.mark.parametrize("command", [
     "echo `date`",
     "x=`id -u`",

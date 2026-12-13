@@ -950,16 +950,25 @@ _BACKTICK_ESCAPE = re.compile(rb"\\[$\\\n]")
 _BACKTICK_ESCAPE_QUOTED = re.compile(rb'\\[$\\\n"]')
 
 
-def _in_double_quotes(node: tree_sitter.Node) -> bool:
-    """Whether a double-quoted string encloses ``node`` within the same substitution. Also
-    through an expansion (`"${a:+`…`}"`), where bash reads the backtick text otherwise:
-    flagging that too fails closed."""
-    parent = node.parent
-    while parent is not None and parent.type not in _QUOTE_RESET:
-        if parent.type == "string":
-            return True
-        parent = parent.parent
-    return False
+def _double_quoted_backticks(root: tree_sitter.Node) -> set[int]:
+    """The ids of the backtick substitutions a double-quoted string encloses within the
+    same substitution, in one pass (Rule 5). Also through an expansion
+    (`"${a:+`…`}"`), where bash reads the backtick text otherwise: flagging that too
+    fails closed."""
+    found: set[int] = set()
+    stack = [(root, False)]
+    while stack:
+        node, quoted = stack.pop()
+        if node.type == "command_substitution" and quoted and node.text.startswith(b"`"):
+            found.add(node.id)
+        if node.type in _QUOTE_RESET:
+            quoted = False
+        elif node.type == "string":
+            quoted = True
+        stack.extend((child, quoted) for child in node.children)
+    return found
+
+
 # The operators whose word bash expands with the quoting of the surrounding text:
 # in double quotes a single quote in that word is an ordinary character.
 _DEFAULT_OPERATORS = frozenset(
@@ -1290,6 +1299,8 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
             found.append(feature)
 
     heredocs = []
+    # Only a line with both can hold a `\"` bash drops in a double-quoted backtick.
+    in_quotes = _double_quoted_backticks(root) if b"`" in source and b'\\"' in source else set()
     for node in _iter_nodes(root):
         if node.is_error or node.type == ERROR_KIND:
             note("syntax error")
@@ -1309,7 +1320,7 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
         if node.type == "command_substitution" and node.text.startswith(b"`"):
             if b"\\`" in node.text:
                 note("backtick substitution nested in a backtick substitution")
-            escape = _BACKTICK_ESCAPE_QUOTED if _in_double_quotes(node) else _BACKTICK_ESCAPE
+            escape = _BACKTICK_ESCAPE_QUOTED if node.id in in_quotes else _BACKTICK_ESCAPE
             if escape.search(node.text, 1, len(node.text) - 1):
                 # In backticks bash drops the backslash of `\$`, `\\` and `\<newline>` before
                 # it parses the command, also inside single quotes there; the grammar

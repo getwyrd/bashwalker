@@ -2217,10 +2217,12 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
     # The part of the walk's list each word node added: its own record first, then those
     # of the commands nested in its value.
     slice_of: dict[int, tuple[int, int]] = {}
+    value_at: dict[int, int] = {}  # where a word node's value word sits in the walk's words
     words_from = len(walker.layer.assignments)
     for child in word_nodes:
         if child.is_named:
             before = len(walker.layer.assignments)
+            value_at[child.id] = len(walker.layer.words)
             result = walker.visit(child, replace(ctx, role=role), depth + 1)
             slice_of[child.id] = (before, len(walker.layer.assignments))
             if isinstance(result, Assignment):
@@ -2245,6 +2247,10 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
         layer = walker.layer.assignments
         rebuilt: list[Assignment] = []
         mine: list[Assignment] = []
+        # A piece's own record published its value first among the walk's words
+        # (`_assignment`); that fragment's value gives way to the operand's.
+        published = walker.layer.words
+        stale: dict[int, Word | None] = {}
         for pieces in operands:
             whole = len(pieces) == 1 and pieces[0].type == "variable_assignment"
             nested: list[Assignment] = []
@@ -2259,8 +2265,23 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
                 rebuilt.append(record)
                 mine.append(record)
             rebuilt.extend(nested)
+            if not whole:
+                for k, piece in enumerate(pieces):
+                    own = records_of.get(piece.id)
+                    at = value_at.get(piece.id)
+                    if own is None or own.value is None or at is None:
+                        continue
+                    if at < len(published) and published[at] is own.value:
+                        new = record.value if k == 0 and record is not None else None
+                        stale[at] = new
         layer[words_from:] = rebuilt
         assignments[:] = mine
+        if stale:
+            published[:] = [
+                stale[k] if k in stale else w
+                for k, w in enumerate(published)
+                if k not in stale or stale[k] is not None
+            ]
     for child in others + unread + [w for w in fd_words if w.is_named]:
         walker.visit(child, ctx, depth + 1)
     # bash performs redirects left to right and expands each just before, so a

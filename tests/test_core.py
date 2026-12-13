@@ -881,6 +881,13 @@ def test_a_word_split_by_a_line_continuation_is_one_word():
         walked = bashwalker.walk(line)
         assert [(a.name, a.value.text) for a in walked.assignments] == records, line
         assert list(walked.invocations[0].assignments) == walked.assignments
+    # The fragment's value word gives way to the operand's, so the walk's words agree with
+    # its records: `PS4` alone is no value here.
+    walked = bashwalker.walk("export NAME=PS4\\\n_suffix")
+    assert [w.text for w in walked.words] == ["PS4_suffix", "export", "NAME=PS4_suffix"]
+    assert not any("PS4" in reason for reason in walked.untrusted)
+    walked = bashwalker.walk("export A=$(X=1; echo)\\\ny")
+    assert [w.text for w in walked.words][:3] == ["$(X=1; echo)y", "1", "echo"]
     # A rejoined or quoted operand's record keeps its place next to records nested in
     # another operand's value (#102): the walk's list stays in source order.
     for line in ('export A=(x)y B="$(C=1)"', "export 'A=1' B=\"$(export C=3)\""):

@@ -988,6 +988,118 @@ def test_prefix_before_words_that_may_expand_to_nothing_is_standalone():
         assert roles(command) == [("PATH", "prefix")], command
 
 
+def test_a_word_split_by_a_line_continuation_is_one_word():
+    """#55: bash removes an unquoted backslash-newline before it splits words, so
+    `al\\<newline>pha` is the one word `alpha`. The grammar splits it in two; the walk
+    joins the pieces back, keeps the source as written, and the word stays non-literal and
+    the tree untrusted, as for any line continuation."""
+    def words(line):
+        return [(w.text, w.source, w.literal) for w in bashwalker.walk(line).invocations[0].words]
+
+    walked = bashwalker.walk("printf '%s\\n' al\\\npha")
+    assert [(w.text, w.source, w.literal) for w in walked.invocations[0].words][2:] == [
+        ("alpha", "al\\\npha", False)
+    ]
+    assert "backslash-newline" in walked.untrusted
+    assert words("echo al\\\n\\\npha") == [("echo", "echo", True),
+                                          ("alpha", "al\\\n\\\npha", False)]
+    assert words("ec\\\nho x")[0] == ("echo", "ec\\\nho", False)  # the command word
+    assert words("echo al\\\\\\\npha")[1] == ("al\\pha", "al\\\\\\\npha", False)
+    assert words("export SUDO_PRO\\\nMPT=x")[1][0] == "SUDO_PROMPT=x"
+    # A continuation between `$` and its quote is removed first: `$\<newline>'\x41'` is A.
+    assert words("echo x\\\n$\\\n'\\x41'")[1][0] == "xA"
+    walked = bashwalker.walk("export A=x\\\n$\\\n'\\x41'")
+    assert [(a.name, a.value.text) for a in walked.assignments] == [("A", "xA")]
+    # The operand's one assignment, in its place, not also the grammar's fragment `FOO=x`.
+    for line, records in (
+        ("export FOO=x\\\ny", [("FOO", "xy")]),
+        ("export A=1 FOO=x\\\ny B=2", [("A", "1"), ("FOO", "xy"), ("B", "2")]),
+        ("export FOO=x\\\ny FOO=z", [("FOO", "xy"), ("FOO", "z")]),  # bash leaves z
+        ("export FOO\\\n=x FOO=z", [("FOO", "x"), ("FOO", "z")]),  # no fragment record
+        ("export 'A=1' A=2", [("A", "1"), ("A", "2")]),  # source order, also when quoted
+        # The parsed name stands, whatever its subscript holds; the value runs on.
+        ('declare -A A["x[y]"]=a\\\nb', [("A", "ab")]),
+        ("declare A[${B[0]}]=x\\\ny", [("A", "xy")]),
+        ("export A+=x\\\ny", [("A", "xy")]),
+        ("declare -\\\nx A=1", [("A", "1")]),  # `-x` is an option, not an operand
+    ):
+        walked = bashwalker.walk(line)
+        assert [(a.name, a.value.text) for a in walked.assignments] == records, line
+        assert list(walked.invocations[0].assignments) == walked.assignments
+    # The fragment's value word gives way to the operand's, so the walk's words agree with
+    # its records: `PS4` alone is no value here.
+    walked = bashwalker.walk("export NAME=PS4\\\n_suffix")
+    assert [w.text for w in walked.words] == ["PS4_suffix", "export", "NAME=PS4_suffix"]
+    assert not any("PS4" in reason for reason in walked.untrusted)
+    walked = bashwalker.walk("export A=$(X=1; echo)\\\ny")
+    assert [w.text for w in walked.words][:3] == ["$(X=1; echo)y", "1", "echo"]
+    # A continuation that runs across a grammar field: a prefix value into the command
+    # name, a here-string's word into an argument, the declaration keyword into a word.
+    def facts(line):
+        walked = bashwalker.walk(line)
+        return ([w.text for w in walked.invocations[0].words],
+                [(a.name, a.value.text, a.role) for a in walked.assignments])
+
+    assert facts("A=x\\\ny printf ok") == (["printf", "ok"], [("A", "xy", "prefix")])
+    assert facts("A=x\\\ny B=1 ls") == (["ls"], [("A", "xy", "prefix"), ("B", "1", "prefix")])
+    assert facts("A=x\\\ny") == ([""], [("A", "xy", "standalone")])
+    walked = bashwalker.walk("cat <<<al\\\npha x")
+    assert [w.text for w in walked.invocations[0].words] == ["cat", "x"]
+    assert [r.target.text for r in walked.redirects] == ["alpha"]  # not literal: no feed
+    assert facts("expo\\\nrt A=1") == (["export", "A=1"], [("A", "1", "declaration")])
+    assert facts("export\\\nfoo A=1") == (["exportfoo", "A=1"], [])  # runs `exportfoo`
+    # A rejoined or quoted operand's record keeps its place next to records nested in
+    # another operand's value (#102): the walk's list stays in source order.
+    for line in ('export A=(x)y B="$(C=1)"', "export 'A=1' B=\"$(export C=3)\""):
+        walked = bashwalker.walk(line)
+        assert [a.name for a in walked.assignments] == ["A", "B", "C"], line
+        assert [a.name for a in walked.invocations[-1].assignments] == ["A", "B"], line
+    # The operand is read as one word, so its subscript is evaluated as for any operand
+    # read from text; a plain number is not.
+    assert "declaration operand with a subscript bash evaluates" in bashwalker.walk(
+        "declare A[1+2]=(x)y"
+    ).untrusted
+    assert not bashwalker.walk("declare A[1]=(x)y").untrusted
+    # A command word joined across a continuation always gives a command: A stays a
+    # prefix of `echo`.
+    walked = bashwalker.walk("A=1 ec\\\nho")
+    assert [(a.name, a.role) for a in walked.assignments] == [("A", "prefix")]
+    # A descriptor a continuation runs through (`1\\<newline>2>x` is descriptor 12) is
+    # not read: whether the backslash ends a comment, follows an escaped blank or ends
+    # the target before is not proven, so the tree is untrusted and no word is lost.
+    for line, words_left in (
+        ("cat 1\\\n2>/x", ["cat", "12"]),
+        ("cat </dev/null 1\\\n2>/dev/null", ["cat", "12"]),
+        ("echo ok # 2\\\n>out", ["echo", "ok"]),  # bash: a comment, then `>out`
+        ("cat a\\ \\\n2\\\n>out", ["cat", "a 2"]),  # bash: the argument `a 2`
+        ("cat <in 2\\\n>out", ["cat"]),  # bash: descriptor 2
+        ("printf ok >2\\\n>out", ["printf", "ok"]),  # bash: the file `2`, then `>out`
+        ("cat </dev/null {fd[1\\\n2]}>/dev/null", ["cat", "{fd[12]}"]),  # after a target
+    ):
+        walked = bashwalker.walk(line)
+        assert "redirect descriptor split by a line continuation" in walked.untrusted, line
+        assert [w.text for w in walked.invocations[0].words][: len(words_left)] == words_left
+    # A continuation before the token joins it to nothing: `2` is the descriptor.
+    walked = bashwalker.walk("cat \\\n2>/x")
+    assert [w.text for w in walked.invocations[0].words] == ["cat"]
+    assert walked.redirects[-1].descriptor == "2"
+    # An option split by a continuation is still read: `-px` only displays.
+    assert bashwalker.walk("declare -p\\\nx A=1").assignments == []
+    # Controls: a quoted newline is part of the word, not a continuation; an escaped
+    # backslash before a newline leaves the newline to end the command; a continuation
+    # after a blank does not join the words around it.
+    assert words("printf '%s\\n' 'al\\\npha'")[2] == ("al\\\npha", "'al\\\npha'", True)
+    walked = bashwalker.walk("echo al\\\\\npha")
+    assert [[w.text for w in i.words] for i in walked.invocations] == [["echo", "al\\"], ["pha"]]
+    assert words("echo a\\\n b") == [("echo", "echo", True), ("a", "a", True), ("b", "b", True)]
+    # Also where the walk publishes words outside simple commands.
+    walked = bashwalker.walk("for i in al\\\npha; do :; done")
+    assert [(c.role, c.word.text) for c in walked.construct_words] == [("for_word", "alpha")]
+    walked = bashwalker.walk("cat <a\\\nb")
+    assert [r.target.text for r in walked.redirects] == ["ab"]
+    assert [w.text for w in walked.invocations[0].words] == ["cat"]
+
+
 def test_rule3_literal_flag():
     def second_word(command):
         return bashwalker.walk(command).invocations[-1].words[1]
@@ -1691,8 +1803,8 @@ def test_declarations_behind_command_and_builtin():
     for option in ("+f", "+F"):
         assert [a.name for a in bashwalker.walk(f"declare {option} PATH=/x").assignments] == ["PATH"]
     # An option the walker cannot read may assign: X stays, and `"$o"` is an operand it
-    # cannot name.
-    assert [a.name for a in bashwalker.walk("declare \"$o\" X=1").assignments] == ["X", ""]
+    # cannot name. Records are in source order (#55).
+    assert [a.name for a in bashwalker.walk("declare \"$o\" X=1").assignments] == ["", "X"]
 
 
 def test_declaration_operands():
@@ -1832,6 +1944,40 @@ def test_rule5_walk_reports_the_work_it_used(line):
     # The recipe of §8.4 keeps the caller's other limits.
     limits = bashwalker.Limits(max_input_bytes=64, max_depth=50)
     assert bashwalker.walk(line, dataclasses.replace(limits, max_work=work)).work == work
+
+
+def test_rule5_rejoined_declaration_words_are_linear(monkeypatch):
+    # #55: a rejoined declaration operand swaps its fragment's value in the walk's words.
+    # That must touch only this command's part, or a line of N such declarations does N²
+    # work the work budget never counts.
+    copied = []
+
+    class Counted(list):
+        def __iter__(self):
+            for item in super().__iter__():
+                copied.append(1)
+                yield item
+
+        def __getitem__(self, key):
+            got = super().__getitem__(key)
+            copied.extend([1] * (len(got) if isinstance(key, slice) else 1))
+            return got
+
+    class CountedWalk(core.Walk):
+        def __setattr__(self, name, value):
+            if name == "words" and not isinstance(value, Counted):
+                value = Counted(value)
+            super().__setattr__(name, value)
+
+    monkeypatch.setattr(core, "Walk", CountedWalk)
+    limits = bashwalker.Limits(max_input_bytes=1 << 20, max_work=1 << 20)
+    for n in (300, 2000):
+        copied.clear()
+        walked = bashwalker.walk("export A=x\\\ny;" * n, limits)
+        assert [w.text for w in walked.words[:3]] == ["xy", "export", "A=xy"]
+        # Three words a command; the checks after the walk read the list a few times. A
+        # rebuild of the whole list per command would read it about n² times.
+        assert len(copied) <= 30 * n, (n, len(copied))
 
 
 def test_rule5_prefix_reclassification_is_linear(monkeypatch):

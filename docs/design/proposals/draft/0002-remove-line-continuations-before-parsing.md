@@ -75,15 +75,26 @@ Normalize the line the way bash's reader does, then parse and walk the result.
    - a backtick substitution;
    - or `_kept_quotes` flags the line.
 
-   Instead, it walks the first tree as written, untrusted, with best-effort facts (#117). The fallback **always** adds its own untrusted
-   reason ("backslash-newline the walker could not remove"). It does not rely on the scan,
-   whose masks hide the pairs in these spans. Continuations inside single quotes or comments
+   Instead, it walks the first tree as written. For the last three (a regex node, a backtick
+   substitution, `_kept_quotes`), the tree does not show what bash keeps, so the fallback
+   adds its own untrusted reason ("backslash-newline the walker could not remove"). It does
+   not rely on the scan, whose masks hide the pairs there. A pair in single quotes, `$'…'`
+   or a quoted here-doc body that the tree shows correctly is text, as today:
+   `printf '%s' 'a\<newline>b'` stays trusted if nothing else flags it.
+
+   **The fallback's facts are reduced.** Once the cross-field code is gone (step 5), a
+   fallback walk no longer rejoins pieces across a continuation:
+   `cat <<<al\<newline>pha 'a\<newline>b'` would report the grammar's split, `al` as the target and `pha`
+   as an argument, where #112 reports `alpha`. The line is untrusted, so under #117 these
+   facts are best-effort. A test pins the reduced facts, so a change to them is a choice. Continuations inside single quotes or comments
    are rare. The common case, a `\` at the end of an unquoted line, normalizes.
 2. **Normalize:** delete every unescaped `\<newline>`, in one pass. Keep a sorted list of the
    removed positions as the offset map.
-3. **Second parse** of the normalized text, and the walk on that tree. Every byte offset the
-   walk reports, and every source slice it takes (`Word.source`, `Redirect.display`,
-   `Redirect.start`, construct words), is mapped back through the offset map. So the facts
+3. **Second parse** of the normalized text, and the walk on that tree. The walk reads
+   meaning from the normalized bytes: a descriptor's digits, a name, an operator
+   (`cat 1\<newline>2>/x` gives descriptor `12`, as in bash). Only when it publishes a fact
+   does it map spelling and offsets back through the offset map (`Word.source`,
+   `Redirect.display`, `Redirect.start`, construct words). So the facts
    show the line as written (`al\<newline>pha`), and their text is what bash reads
    (`alpha`).
 

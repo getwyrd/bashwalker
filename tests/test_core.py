@@ -390,6 +390,8 @@ def test_rule1_assignment_to_an_identifier_is_trusted(command):
     ("echo $$${A:=y}", [("A", "default")]),
     # Single quotes that quote: unquoted, a pattern operator, a fresh substitution.
     ("echo ${X:-'${A:=y}'} \"${X#'${A:=y}'}\" \"$(: ${X:-'${A:=y}'})\"", []),
+    # A pattern or replacement word reads quotes afresh, also around a nested default.
+    ("echo \"${X/a/'${A:=y}'}\" \"${X/a/${Y:-'${A:=y}'}}\" \"${X:-${Y#'${A:=y}'}}\"", []),
 ])
 def test_writes_through_loops_and_default_expansions_are_reported(command, writes):
     """#90: a variable the line writes through shell syntax is an assignment, so a caller
@@ -422,6 +424,8 @@ KEPT_QUOTES = "single quotes in a double-quoted ${name:-word}, which bash expand
     ("echo \"${X:-'${A:=y}'}\"", KEPT_QUOTES),
     ("echo \"${X:+'$(id)'}\"", KEPT_QUOTES),
     ("echo \"${X=$'`id`'}\"", KEPT_QUOTES),
+    ("echo \"${X:-a'${A:=y}'}\"", KEPT_QUOTES),  # in a concatenation
+    ("echo \"${X:-${Y:-'$(id)'}}\"", KEPT_QUOTES),  # a default in a default
     ("cat <<E\n${X:-'$(id)'}\nE", KEPT_QUOTES),
 ])
 def test_writes_the_walker_cannot_name_are_untrusted(command, feature):

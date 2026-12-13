@@ -938,27 +938,37 @@ _QUOTE_RESET = frozenset(("command_substitution", "process_substitution"))
 
 
 def _kept_quotes(root: tree_sitter.Node) -> bool:
-    """Whether a single-quoted node is the word of a ``${name:-word}`` that is itself in
-    double quotes or a here-doc body, where bash keeps the quotes as text. One pass
-    down the tree: the walk has not checked its depth yet."""
-    stack = [(root, False)]
+    """Whether a single-quoted node is in the word of a ``${name:-word}`` that is itself
+    in double quotes or a here-doc body, where bash keeps the quotes as text (also in a
+    concatenation, `"${X:-a'b'}"`). The pattern and replacement words of the other
+    operators (`"${X/a/'b'}"`) read quotes afresh, as a substitution does. One pass down
+    the tree: the walk has not checked its depth yet."""
+    # (node, in double quotes, in a default word whose quotes are text)
+    stack = [(root, False, False)]
     while stack:
-        node, in_double = stack.pop()
+        node, in_double, kept = stack.pop()
+        if node.type in ("raw_string", "ansi_c_string") and kept:
+            return True
         if node.type in _QUOTE_RESET:
-            in_double = False
+            in_double, kept = False, False
         elif node.type in ("string", "heredoc_body"):
-            in_double = True
-        operator = False
+            in_double, kept = True, False
+        elif node.type != "concatenation":
+            kept = False
+        if node.type == "expansion":
+            child_double, child_kept = in_double, False
+            for child in node.children:
+                if not child.is_named and child.type not in ("${", "}"):
+                    # An operator: its word keeps the quotes as text, or quotes afresh.
+                    default = child.text in _DEFAULT_OPERATORS
+                    child_double, child_kept = (in_double, in_double) if default else (
+                        False, False
+                    )
+                    continue
+                stack.append((child, child_double, child_kept))
+            continue
         for child in node.children:
-            if node.type == "expansion" and not child.is_named:
-                operator = operator or child.text in _DEFAULT_OPERATORS
-            if (
-                in_double
-                and operator
-                and child.type in ("raw_string", "ansi_c_string")
-            ):
-                return True
-            stack.append((child, in_double))
+            stack.append((child, in_double, kept))
     return False
 
 

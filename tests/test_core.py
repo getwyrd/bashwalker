@@ -403,6 +403,10 @@ def test_rule1_assignment_to_an_identifier_is_trusted(command):
     ("[[ a =~ x\"${X#'${A:=y}'}\" ]]", []),
     ("[[ a =~ x\"${X/a/${Y:-'${A:=y}'}}\" ]]", []),
     ("[[ a =~ ${X:-'${A:=y}'} ]]", []),
+    ("[[ a =~ x\"${a^^'${A:=y}'}\" ]]", []),  # case conversion takes a pattern too
+    ("[[ a =~ x\"${a,'${A:=y}'}\" ]]", []),
+    ("[[ a =~ ${a[\"1\"+1]} ]]", []),  # plain text and quoted strings: the key's end shows
+    ("[[ a =~ ${a[1\"2\"]} ]]", []),
     # Single quotes that quote: unquoted, a pattern operator, a fresh substitution.
     ("echo ${X:-'${A:=y}'} \"${X#'${A:=y}'}\" \"$(: ${X:-'${A:=y}'})\"", []),
     # A `$'…'` that can decode to no `$` or backtick expands nothing.
@@ -433,6 +437,7 @@ KEPT_QUOTES = "single quotes in a double-quoted ${name:-word}, which bash expand
     ("[[ a =~ ${A[\\]]:=y} ]]", "${name:=word} the parser did not read as an expansion"),
     ("[[ a =~ ${A[']']:=y} ]]", "${name:=word} the parser did not read as an expansion"),
     ("[[ a =~ ${A[\"1\"]:=y} ]]", "${name:=word} the parser did not read as an expansion"),
+    ("[[ a =~ ${A[\"1\"+1]:=y} ]]", "${name:=word} the parser did not read as an expansion"),
     # A name the walker cannot read.
     ("echo ${!A:=y}", "${!name:=word}, which assigns a variable the walker cannot name"),
     # Through `!`, a positional or special parameter names the variable (`$1`'s value).

@@ -1239,7 +1239,7 @@ _PARAMETER_AT = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-]")
 def _single_quoted_spans(text: bytes) -> list[tuple[int, int]]:
     """The `'…'` and `$'…'` spans in a text node the grammar does not split into quotes
     (a `=~` regex) where they quote: outside double quotes and escapes, and in the word
-    of a `${…}` that is unquoted or follows a pattern operator (`"${X#'…'}"`). In double
+    of a `${…}` that is unquoted or follows a pattern operator (`"${X#'…'}"`, `^`, `,`). In double
     quotes a default word's (`"${X:-'…'}"`) or another operator's quotes are text, so
     their content counts as expanded, the worst case; so does an unclosed quote. One pass
     with a stack of quote contexts: ``U`` unquoted, ``D`` double-quoted, and a `${…}`
@@ -1266,7 +1266,9 @@ def _single_quoted_spans(text: bytes) -> list[tuple[int, int]]:
             if top in (b"U", b"Q"):
                 stack.append(b"Q")  # quotes in an unquoted word quote, whatever operator
             else:
-                stack.append(b"Q" if text[j : j + 1] in (b"#", b"%", b"/") else b"T")
+                # A pattern (`#`, `%`, `/`, and case conversion's `^`, `,`) quotes afresh.
+                pattern = text[j : j + 1] in (b"#", b"%", b"/", b"^", b",")
+                stack.append(b"Q" if pattern else b"T")
             i = j
         elif c == b"}" and top in (b"Q", b"T"):
             stack.pop()
@@ -2274,9 +2276,12 @@ def _bracket_pairs(source: bytes) -> dict[int, int]:
     return pairs
 
 
-# A key that is one quoted string with no `]` in it (and, in double quotes, no escape
-# or expansion that could hide one): it ends where it shows (`${a["1+1"]}`).
-_QUOTED_KEY = re.compile(rb"""\[(?:"[^"\\$`\]]*"|'[^'\]]*')\]""")
+# A key of plain text and quoted strings with no bracket, escape or expansion in them
+# (`${a["1"+1]}`, `${a[1"2"]}`): no `]` can hide in it, so it ends where it shows. With
+# no `[` or `$` in it, keys never overlap, so the matches add up to the text (Rule 5).
+_QUOTED_KEY = re.compile(
+    rb"""\[(?:[^]["'\\$`]|"[^]["\\$`]*"|'[^]['$`]*')*\]"""
+)
 
 
 def _default_target(source: bytes, start: int, brackets: dict[int, int]) -> str | None:

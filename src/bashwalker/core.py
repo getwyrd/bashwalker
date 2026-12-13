@@ -933,6 +933,9 @@ def _masks(root: tree_sitter.Node, size: int) -> tuple[bytearray, bytearray]:
 _DEFAULT_OPERATORS = frozenset(
     (b"-", b":-", b"=", b":=", b"+", b":+", b"?", b":?")
 )
+# A `$'…'` in such a word is decoded and then expanded (`"${X:-$'\x24(id)'}"` runs id):
+# one that may give a `$` or backtick. Plain escapes (`$'a\tb'`) cannot.
+_ANSI_MAY_EXPAND = re.compile(rb"[$`]|\\[^tnrabeEfv'\"?]")
 # Nodes inside which quotes are read afresh, whatever quotes the node.
 _QUOTE_RESET = frozenset(("command_substitution", "process_substitution"))
 
@@ -947,7 +950,10 @@ def _kept_quotes(root: tree_sitter.Node) -> bool:
     stack = [(root, False, False)]
     while stack:
         node, in_double, kept = stack.pop()
-        if node.type in ("raw_string", "ansi_c_string") and kept:
+        if kept and (
+            node.type == "raw_string"
+            or node.type == "ansi_c_string" and _ANSI_MAY_EXPAND.search(node.text[2:-1])
+        ):
             return True
         if node.type in _QUOTE_RESET:
             in_double, kept = False, False
@@ -2214,15 +2220,20 @@ def _expansion_target(source: bytes, node: tree_sitter.Node) -> str | None:
 
 
 def _bracket_pairs(source: bytes) -> dict[int, int]:
-    """Each `[` in ``source`` and the `]` that closes it, in one pass (Rule 5); a `[`
-    that is never closed is left out."""
+    """Each `[` in ``source`` and the `]` that closes it, or -1 when a quote or backslash
+    lies between them, in one pass (Rule 5): nested ranges overlap, so none is scanned
+    again. A `[` that is never closed is left out."""
     pairs: dict[int, int] = {}
-    stack: list[int] = []
+    stack: list[tuple[int, int]] = []
+    marks = 0  # quotes and backslashes so far
     for i, byte in enumerate(source):
         if byte == 0x5B:  # [
-            stack.append(i)
+            stack.append((i, marks))
         elif byte == 0x5D and stack:  # ]
-            pairs[stack.pop()] = i
+            opened, before = stack.pop()
+            pairs[opened] = i if marks == before else -1
+        elif byte in (0x5C, 0x27, 0x22):  # \ ' "
+            marks += 1
     return pairs
 
 
@@ -2238,8 +2249,8 @@ def _default_target(source: bytes, start: int, brackets: dict[int, int]) -> str 
         return None  # `${#x}`, `${1}`, `${@}`: bash assigns none of these this way
     i = name.end()
     if source[i : i + 1] == b"[":
-        close = brackets.get(i)
-        if close is None or any(q in source[i:close] for q in (b"\\", b"'", b'"')):
+        close = brackets.get(i, -1)
+        if close < 0:
             # Never closed, or a key with a quote or escape, which may hold the `]` that
             # really ends it (`${a[\]]:=x}`): the end is not proven, so it may assign.
             return INDIRECT if indirect else name.group().decode()

@@ -392,6 +392,8 @@ def test_rule1_assignment_to_an_identifier_is_trusted(command):
     ("[[ a =~ $$'${A:=y}\\'$ ]]", []),  # `$$` then a plain `'…'`, not `$'…'`
     # Single quotes that quote: unquoted, a pattern operator, a fresh substitution.
     ("echo ${X:-'${A:=y}'} \"${X#'${A:=y}'}\" \"$(: ${X:-'${A:=y}'})\"", []),
+    # A `$'…'` that can decode to no `$` or backtick expands nothing.
+    ("echo \"${X:-$'a\\tb'}\"", []),
     # A pattern or replacement word reads quotes afresh, also around a nested default.
     ("echo \"${X/a/'${A:=y}'}\" \"${X/a/${Y:-'${A:=y}'}}\" \"${X:-${Y#'${A:=y}'}}\"", []),
 ])
@@ -428,6 +430,7 @@ KEPT_QUOTES = "single quotes in a double-quoted ${name:-word}, which bash expand
     ("echo \"${X:-'${A:=y}'}\"", KEPT_QUOTES),
     ("echo \"${X:+'$(id)'}\"", KEPT_QUOTES),
     ("echo \"${X=$'`id`'}\"", KEPT_QUOTES),
+    ("echo \"${X:-$'\\x24(id)'}\"", KEPT_QUOTES),  # decoded to `$(id)`, then run
     ("echo \"${X:-a'${A:=y}'}\"", KEPT_QUOTES),  # in a concatenation
     ("echo \"${X:-${Y:-'$(id)'}}\"", KEPT_QUOTES),  # a default in a default
     ("cat <<E\n${X:-'$(id)'}\nE", KEPT_QUOTES),
@@ -443,10 +446,25 @@ def test_a_quoted_bracket_in_a_key_does_not_end_the_name():
         assert [(a.name, a.role) for a in bashwalker.walk(line).assignments] == writes, line
 
 
-def test_the_unparsed_default_expansion_scan_is_linear():
-    # Many `${a[` never closed, in text the grammar does not parse as expansions: each is
-    # checked against one bracket map, not by scanning the rest of the line (Rule 5).
-    line = "[[ a =~ " + "${a[" * 2000 + " ]]"
+def test_the_bracket_map_marks_keys_with_quotes_in_one_pass():
+    # Each key's quotes and backslashes are counted in the pass that pairs its brackets,
+    # so nested keys are not scanned again (#99): -1 marks a key that holds one.
+    from bashwalker.core import _bracket_pairs
+
+    assert _bracket_pairs(b"a[b[c]d]") == {3: 5, 1: 7}
+    assert _bracket_pairs(b"a[b['c']d]") == {3: -1, 1: -1}
+    assert _bracket_pairs(b"a[b[c]\\]]x[") == {3: 5, 1: -1}
+
+
+@pytest.mark.parametrize("line", [
+    "[[ a =~ " + "${a[" * 2000 + " ]]",
+    # Balanced and nested: no key is scanned again for a quote (#99).
+    "[[ a =~ " + "${a[" * 20000 + "]}" * 20000 + " ]]",
+])
+def test_the_unparsed_default_expansion_scan_is_linear(line):
+    # Many `${a[`, never closed or nested, in text the grammar does not parse as
+    # expansions: each is checked against one bracket map, not by scanning the rest of
+    # the line or its own key (Rule 5).
     start = time.perf_counter()
     bashwalker.untrusted_features(
         bashwalker.parse_source(line.encode()), line.encode()

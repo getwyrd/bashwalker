@@ -107,18 +107,27 @@ Normalize the line the way bash's reader does, then parse and walk the result.
    text, or a quoted here-doc body of the second tree, and its here-docs must match the
    first's. If the check fails, fall back to the first tree, as above. Both checks are
    linear.
-4. **Trust stays as now:** a line with a continuation is untrusted ("backslash-newline"), and
-   a word that held one stays non-literal.
+4. **Trust stays as now, on both paths.** The scan's "backslash-newline" reason is kept
+   unchanged. It is coarse: it fires on any `\<newline>` outside single quotes, so also on
+   pairs bash keeps as text (in a quoted here-doc body, after an escaped backslash
+   `\\<newline>`). This proposal changes facts, not trust decisions: those lines stay
+   untrusted. A test pins the verdict for each. A word that held a continuation stays
+   non-literal.
 5. **Remove the code that exists only for continuations.** That is:
    - the `continued` path of `adjacent_token`;
-   - the cross-field tails that join pieces across a `\<newline>` (`tails`, `late_prefix`,
-     `herestring_ends`).
+   - the branches of the cross-field code (`tails`, `late_prefix`, `herestring_ends`) that
+     join pieces separated by a `\<newline>`.
 
    **Keep the assembly of pieces that only touch.** The grammar splits some words without
-   any continuation: `declare A[1]=(x)y` is one operand to bash, two nodes to the grammar.
-   Today the declaration rebuild reports the right value, `(x)y`, on a trusted line.
-   Normalization does not change that, so that code, or a replacement, stays. Each piece of
-   #112's code is sorted into one of the two groups, with a test, before any is removed.
+   any continuation, and the same functions recover them on trusted lines:
+   - `declare A[1]=(x)y` is one operand to bash and two nodes to the grammar. The
+     declaration rebuild reports `(x)y`.
+   - `A=(x)y B=1 printf ok`: the grammar makes `y` the command name and `B=1` an argument.
+     `tails` and `late_prefix` recover both prefix assignments and `printf`.
+
+   Normalization does not run on these lines, so that code, or a replacement, stays. Each
+   branch of #112's code is sorted into one of the two groups, with a test, before any is
+   removed. Where a function serves both groups, only its continuation branch goes.
 
    **Public helpers keep their behaviour.** `lex_word` and `make_word` take a raw word, which
    no normalization has touched, and the fallback walks raw words too. So their
@@ -149,13 +158,19 @@ The work budget counts walk nodes, as now; the extra parse, like the first, is n
   where the normalized tree reads the line as bash does. `cat 1\<newline>2>/x` today keeps
   `12` as an argument and warns of a split descriptor. After normalization, `12` is the
   redirect's descriptor, as in bash, and the test expects that.
-- Trusted lines whose pieces only touch keep their facts (`declare A[1]=(x)y` → `(x)y`).
+- Trusted lines whose pieces only touch keep their facts: `declare A[1]=(x)y` gives
+  `(x)y`; `A=(x)y B=1 printf ok` gives the prefix assignments `A` and `B` and the command
+  `printf`.
+- The trust verdict of every existing test is unchanged, including a `\<newline>` in a
+  quoted here-doc body and after `\\` (both untrusted today).
 - The differential test and the existing linearity tests pass.
 - The differential test skips untrusted walks, so a new test checks the facts on the
   normalized path against bash for lines with continuations: words, command names and
   redirect targets. It also checks the fallback cases (`a\<newline>#b\<newline>c`,
   `"${v:-'a\<newline>b'}"`, `` `printf %s 'a\<newline>b'` ``, `[[ ab =~ a'\<newline>'b ]]`):
-  they are untrusted with the fallback's reason, and nothing is normalized.
+  nothing is normalized, and each is untrusted. The last three carry the fallback's reason.
+  The comment case carries the scan's existing "backslash-newline", which already fires
+  there.
 - For every normalized word, the part sources join into the word source, and the word is
   literal only when all its parts are.
 - The open follow-ups of this class (#103, #105, #108, #110, #113–#116) each get a test, and
@@ -188,5 +203,8 @@ contract (#117) sees no change in what it may decide.
   untrusted.
 - **Is the second parse always needed?** It could run only when the first tree has a
   continuation outside the kept spans, which is the usual case for scripts written without `\`.
-- **A `\<newline>` at the very end of the input.** bash waits for more input. Today the line
-  is untrusted. Keep that, or refuse?
+- **A `\<newline>` at the very end of the input.** Resolved for the supported `bash -c` use:
+  bash 5.3.9 removes it and runs the rest (`bash -c 'printf ok\<newline>'` prints `ok`). So
+  the walker normalizes it like any other, and the line stays untrusted. A test pins this
+  against `bash -c`. (An interactive shell would wait for more input; that is out of
+  scope.)

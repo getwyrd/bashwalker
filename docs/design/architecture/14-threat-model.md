@@ -41,7 +41,9 @@ tags:
   the walker reports as proven must hold for bash. Whatever the walker cannot prove it
   reports as the worst case (an untrusted tree, a non-literal word, `unknown` stdin) or
   refuses (`ParseRefused`), and a caller MUST treat each of those as the worst case for
-  its own rules. bashwalker makes no policy decision itself.
+  its own rules. An untrusted tree is the worst case for the whole walk: its other facts
+  are best-effort, and no decision may rest on them (§8.1). bashwalker makes no policy
+  decision itself.
 - **Pull requests from forks, in GitHub Actions.** A PR's code, title, body and branch name
   are attacker-controlled: anyone can open one. The checks run on `pull_request`, where the
   token is read-only and `actions/checkout` keeps no credentials, so PR-supplied code runs

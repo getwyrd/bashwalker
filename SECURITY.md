@@ -83,5 +83,6 @@ are not in themselves security issues.
 - run-time shell state that exists before the line runs (§14.8). State the line itself
   changes (aliases, assignments, `hash -p`, arithmetic that writes a variable) is in scope.
 
-A safe line reported as untrusted is a precision bug, not a vulnerability: please open a
-normal issue.
+A safe line reported as untrusted is a precision bug, not a vulnerability, and so is a wrong
+fact in a line reported as untrusted (callers treat that whole walk as the worst case):
+please open a normal issue.

@@ -891,6 +891,7 @@ def test_a_word_split_by_a_line_continuation_is_one_word():
         ("cat a\\ \\\n2\\\n>out", ["cat", "a 2"]),  # bash: the argument `a 2`
         ("cat <in 2\\\n>out", ["cat"]),  # bash: descriptor 2
         ("printf ok >2\\\n>out", ["printf", "ok"]),  # bash: the file `2`, then `>out`
+        ("cat </dev/null {fd[1\\\n2]}>/dev/null", ["cat", "{fd[12]}"]),  # after a target
     ):
         walked = bashwalker.walk(line)
         assert "redirect descriptor split by a line continuation" in walked.untrusted, line

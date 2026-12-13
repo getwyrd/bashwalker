@@ -2593,7 +2593,13 @@ def _redirect_operands(walker: Walker, spans, floor: int) -> list[tuple[int, int
         if not _metachar_or_edge(source, a - 1):
             # `</x<CR>0>y`: bash reads `/x<CR>0` as one word, the grammar two.
             walker.note_untrusted("redirect operand the parser split where bash does not")
-        if source[b : b + 1] in (b"<", b">") and _is_descriptor_token(walker.span(a, b)):
+        # A token a continuation runs through stays a word (`{fd[1\\<newline>2]}>x`):
+        # `_descriptor` reads no descriptor from it and makes the tree untrusted (#55).
+        if (
+            source[b : b + 1] in (b"<", b">")
+            and _is_descriptor_token(walker.span(a, b))
+            and b"\\\n" not in source[a:b]
+        ):
             if _skipped_word_before(source, a, floor):
                 walker.note_untrusted("redirect operand the parser split where bash does not")
             floor = b

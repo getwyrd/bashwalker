@@ -287,6 +287,11 @@ class Walk:
     # Words outside simple commands, in the order the walk meets them (#58). They are not
     # in `words`.
     construct_words: list[ConstructWord] = field(default_factory=list)
+    # The nodes the walk visited, the count `Limits.max_work` bounds (#91): a caller that
+    # walks text found inside the line again (`bash -c '…'`) can give one budget to the
+    # outer walk and every nested one by passing what is left as `max_work`
+    # (`dataclasses.replace(limits, max_work=remaining)`, which keeps the other limits).
+    work: int = 0
 
 
 # --- Rule 3: the literal flag --------------------------------------------------------
@@ -2849,6 +2854,7 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
         # on a later loop pass, another rewiring command included (`exec </x; exec bash`
         # runs /x).
         layer.invocations = [replace(i, stdin=UNKNOWN) for i in layer.invocations]
+    layer.work = walker.work
     return layer
 
 

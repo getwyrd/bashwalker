@@ -106,6 +106,11 @@ PR number from the payload and posts a fixed comment. A change that adds an
   made `standalone`, a `declare -p` dropping its records). Nested `declare -p` commands
   each reread their own substitutions' records, so that work is bounded by the records
   times the depth limit (#76).
+- **Nested walks share a budget only if the caller keeps it.** Text walked again (`bash -c
+  '…'`, `eval '…'`) is a new walk with its own limits. `Walk.work` reports the nodes a walk
+  used, so a caller can pass what is left as the next walk's `max_work` (#91). The size cap
+  and depth limit still apply per walk, and parsing is bounded by the size cap, not charged
+  to the node budget.
 
 "bash" here means the supported releases, today bash 5.1, 5.2 and 5.3 (the ones the
 differential test runs on).

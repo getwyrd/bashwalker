@@ -184,6 +184,17 @@ There is no file kind: a path can name any descriptor at run time, so `<path` gi
 so the size cap is checked before encoding and again before parsing. Callers can pass their
 own limits.
 
+`Walk.work` is the number of nodes the walk visited, the count `max_work` bounds: walking
+the same line again under the same limits with only `max_work` lowered to `w.work`
+(`dataclasses.replace(limits, max_work=w.work)`) succeeds, and one node less raises
+`ParseRefused("work budget exceeded")`. A caller that walks text found inside a line again
+(the text of `bash -c '…'` or `eval '…'`) shares one budget across the outer walk and every
+nested one: it passes each nested walk its own limits with `max_work` set to what is left,
+`replace(limits, max_work=remaining)`, and subtracts that walk's `work` (#91). Building a
+fresh `Limits(max_work=remaining)` would reset `max_input_bytes` and `max_depth` to their
+defaults. Those two still apply per walk, and parsing is not charged to the budget: the size
+cap bounds it.
+
 ## 8.5 The differential test
 
 Rule 1's list is checked by sampling, not proven complete. `tests/test_differential.py`

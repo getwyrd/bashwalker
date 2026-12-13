@@ -56,17 +56,28 @@ Normalize the line the way bash's reader does, then parse and walk the result.
    | `\\<newline>` (an escaped backslash) | no continuation |
 
    The first tree is not always right about these spans, and copying bash's quoting to
-   correct it is the kind of code this proposal removes. Two cases, tested on bash:
+   correct it is the kind of code this proposal removes. Four cases, tested on bash:
    - `"${v:-'a\<newline>b'}"`: the grammar reads `'a…b'` as a single-quoted string. In
      double quotes bash keeps those quotes as text and removes the continuation (`'ab'`).
      `_kept_quotes` already flags this line.
    - `a\<newline>#b\<newline>c`: the grammar reads `#b\` as a comment. bash joins the first
      continuation before it reads `#`, so it reads one word, `a#bc`.
+   - `` `printf %s 'a\<newline>b'` ``: bash removes the continuation in a backtick
+     substitution before it reads the single quotes inside, and passes `ab`. The grammar
+     reads a `raw_string`. Today this tree is even trusted (#122).
+   - `[[ ab =~ a'\<newline>'b ]]`: the grammar keeps the regex as one text node, so no tree
+     shows the single quotes that keep the continuation (bash: no match).
 
-   So the rule is coarse. **When any unescaped `\<newline>` lies in a span the first tree
-   keeps** (single quotes, `$'…'`, a comment, a quoted here-doc body), **or `_kept_quotes`
-   flags the line, the walker does not normalize.** It walks the first tree as written,
-   untrusted, with best-effort facts (#117). Continuations inside single quotes or comments
+   So the rule is coarse. **The walker does not normalize when any unescaped
+   `\<newline>` lies in:**
+   - a span the first tree keeps (single quotes, `$'…'`, a comment, a quoted here-doc body);
+   - a `regex` node;
+   - a backtick substitution;
+   - or `_kept_quotes` flags the line.
+
+   Instead, it walks the first tree as written, untrusted, with best-effort facts (#117). The fallback **always** adds its own untrusted
+   reason ("backslash-newline the walker could not remove"). It does not rely on the scan,
+   whose masks hide the pairs in these spans. Continuations inside single quotes or comments
    are rare. The common case, a `\` at the end of an unquoted line, normalizes.
 2. **Normalize:** delete every unescaped `\<newline>`, in one pass. Keep a sorted list of the
    removed positions as the offset map.
@@ -76,6 +87,11 @@ Normalize the line the way bash's reader does, then parse and walk the result.
    show the line as written (`al\<newline>pha`), and their text is what bash reads
    (`alpha`).
 
+   **Word parts and the literal flag.** A word's parts are mapped back too, so the parts'
+   sources still join into the word's source. A part whose span held a removed continuation
+   is not literal, and nor is its word. So `echo al\<newline>pha` gives `alpha`, not literal,
+   as `lex_word` does today. Rule 3 holds: a word is literal only when all its parts are.
+
    **Check the second tree.** No removed position may fall inside a comment, single-quoted
    text, or a quoted here-doc body of the second tree, and its here-docs must match the
    first's. If the check fails, fall back to the first tree, as above. Both checks are
@@ -84,7 +100,6 @@ Normalize the line the way bash's reader does, then parse and walk the result.
    a word that held one stays non-literal.
 5. **Remove the code that exists only for continuations.** That is:
    - the `continued` path of `adjacent_token`;
-   - the continuation skip in `lex_word`;
    - the cross-field tails that join pieces across a `\<newline>` (`tails`, `late_prefix`,
      `herestring_ends`).
 
@@ -93,6 +108,10 @@ Normalize the line the way bash's reader does, then parse and walk the result.
    Today the declaration rebuild reports the right value, `(x)y`, on a trusted line.
    Normalization does not change that, so that code, or a replacement, stays. Each piece of
    #112's code is sorted into one of the two groups, with a test, before any is removed.
+
+   **Public helpers keep their behaviour.** `lex_word` and `make_word` take a raw word, which
+   no normalization has touched, and the fallback walks raw words too. So their
+   continuation handling stays (architecture §5, public helpers).
 
 Rule 5: the normalization and the mapping are linear. The second parse runs only when the line
 has a continuation outside the kept spans; it parses at most the same number of bytes again.
@@ -124,7 +143,10 @@ The work budget counts walk nodes, as now; the extra parse, like the first, is n
 - The differential test skips untrusted walks, so a new test checks the facts on the
   normalized path against bash for lines with continuations: words, command names and
   redirect targets. It also checks the fallback cases (`a\<newline>#b\<newline>c`,
-  `"${v:-'a\<newline>b'}"`): they are untrusted, and nothing is normalized.
+  `"${v:-'a\<newline>b'}"`, `` `printf %s 'a\<newline>b'` ``, `[[ ab =~ a'\<newline>'b ]]`):
+  they are untrusted with the fallback's reason, and nothing is normalized.
+- For every normalized word, the part sources join into the word source, and the word is
+  literal only when all its parts are.
 - The open follow-ups of this class (#103, #105, #108, #110, #113–#116) each get a test, and
   are closed or shown not to apply.
 - The continuation-only code listed in step 5 is gone.

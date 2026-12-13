@@ -877,6 +877,12 @@ def test_a_word_split_by_a_line_continuation_is_one_word():
         walked = bashwalker.walk(line)
         assert [(a.name, a.value.text) for a in walked.assignments] == records, line
         assert list(walked.invocations[0].assignments) == walked.assignments
+    # A rejoined or quoted operand's record keeps its place next to records nested in
+    # another operand's value (#102): the walk's list stays in source order.
+    for line in ('export A=(x)y B="$(C=1)"', "export 'A=1' B=\"$(export C=3)\""):
+        walked = bashwalker.walk(line)
+        assert [a.name for a in walked.assignments] == ["A", "B", "C"], line
+        assert [a.name for a in walked.invocations[-1].assignments] == ["A", "B"], line
     # The operand is read as one word, so its subscript is evaluated as for any operand
     # read from text; a plain number is not.
     assert "declaration operand with a subscript bash evaluates" in bashwalker.walk(

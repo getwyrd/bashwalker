@@ -2206,9 +2206,15 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
         assignments.append(walker.visit(child, replace(ctx, role=prefix_role), depth + 1))
     role = "declaration" if kind == "declaration" else None
     records_of: dict[int, Assignment] = {}  # a word node's own record, by the node's id
+    # The part of the walk's list each word node added: its own record first, then those
+    # of the commands nested in its value.
+    slice_of: dict[int, tuple[int, int]] = {}
+    words_from = len(walker.layer.assignments)
     for child in word_nodes:
         if child.is_named:
+            before = len(walker.layer.assignments)
             result = walker.visit(child, replace(ctx, role=role), depth + 1)
+            slice_of[child.id] = (before, len(walker.layer.assignments))
             if isinstance(result, Assignment):
                 assignments.append(result)
                 records_of[child.id] = result
@@ -2223,59 +2229,30 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
             else:
                 operands.append([child])
         # A `variable_assignment` that is only part of the operand
-        # (`export FOO=x\<newline>y`, #55) recorded a value bash does not assign: it is
-        # dropped for the whole operand's record. Records read from an operand's text come
-        # after the nodes' own, so all are put back in source order: a later write to the
-        # same name wins (`export FOO\<newline>=x FOO=z` leaves z).
-        start_of = {child.id: child.start_byte for child in word_nodes}
-        at = {id(r): start_of[n] for n, r in records_of.items()}  # id(record) -> its start
-        dropped: set[int] = set()
-        for pieces in operands:
-            if len(pieces) == 1 and pieces[0].type == "variable_assignment":
-                continue
-            dropped.update(id(records_of[p.id]) for p in pieces if p.id in records_of)
-            added = len(assignments)
-            first = records_of.get(pieces[0].id)
-            equals = [
-                c for c in pieces[0].children if not c.is_named and c.type in ("=", "+=")
-            ] if pieces[0].type == "variable_assignment" else []
-            if first is not None and equals:
-                # The parsed name stands (`A["x[y]"]`, which `_DECLARED` cannot read);
-                # the value runs on to the end of the operand (`=a\<newline>b`).
-                value = make_word(walker.span(equals[0].end_byte, pieces[-1].end_byte))
-                record = Assignment(name=first.name, value=value, role=first.role)
-                name_node = pieces[0].child_by_field_name("name")
-                index = (
-                    name_node.child_by_field_name("index")
-                    if name_node is not None and name_node.type == "subscript"
-                    else None
-                )
-                if index is not None and not _NUMBER_SUBSCRIPT.fullmatch(
-                    "[" + walker.text(index) + "]"
-                ):
-                    # As for any operand read from its text: bash evaluates the subscript
-                    # of what it reads as one word (`declare A[1+2]=(x)y`).
-                    walker.note_untrusted("declaration operand with a subscript bash evaluates")
-                assignments.append(record)
-                walker.layer.assignments.append(record)
-            else:
-                _declaration_operand(
-                    walker, walker.span(pieces[0].start_byte, pieces[-1].end_byte), assignments
-                )
-            if len(assignments) > added:
-                at[id(assignments[-1])] = pieces[0].start_byte
-        # One pass over this command's part of the walk's list (Rule 5, #76): its own
-        # records keep their slots, refilled in source order; a nested command's records
-        # stay where they are. A declaration has no prefix records that `prefix_at` keeps.
-        mine = sorted((a for a in assignments if id(a) not in dropped), key=lambda a: at[id(a)])
-        assignments[:] = mine
+        # (`export FOO=x\<newline>y`, #55) recorded a value bash does not assign: the
+        # operand's one record takes the place of its pieces' own, at its first piece and
+        # before the records nested in them, as a node's own record is. Rebuilt in one
+        # pass over this command's part of the walk's list (Rule 5, #76): a later write
+        # to the same name stays later (`export FOO\<newline>=x FOO=z` leaves z).
         layer = walker.layer.assignments
-        ordered = iter(mine)
-        layer[own_from:] = [
-            next(ordered) if id(a) in at else a
-            for a in layer[own_from:]
-            if id(a) not in dropped
-        ]
+        rebuilt: list[Assignment] = []
+        mine: list[Assignment] = []
+        for pieces in operands:
+            whole = len(pieces) == 1 and pieces[0].type == "variable_assignment"
+            nested: list[Assignment] = []
+            for piece in pieces:
+                if piece.id in slice_of:
+                    lo, hi = slice_of[piece.id]
+                    nested.extend(a for a in layer[lo:hi] if a is not records_of.get(piece.id))
+            record = records_of.get(pieces[0].id) if whole else _rejoined_operand(
+                walker, pieces, records_of.get(pieces[0].id)
+            )
+            if record is not None:
+                rebuilt.append(record)
+                mine.append(record)
+            rebuilt.extend(nested)
+        layer[words_from:] = rebuilt
+        assignments[:] = mine
     for child in others + unread + [w for w in fd_words if w.is_named]:
         walker.visit(child, ctx, depth + 1)
     # bash performs redirects left to right and expands each just before, so a
@@ -2445,6 +2422,32 @@ def _displays_only(words: list[Word], declarer: int) -> bool:
         if any(c in word.text[1:] for c in letters):
             return True
     return False
+
+
+def _rejoined_operand(walker: Walker, pieces: list, first: Assignment | None):
+    """The record of a declaration operand the grammar left in pieces (#55), or None."""
+    equals = [
+        c for c in pieces[0].children if not c.is_named and c.type in ("=", "+=")
+    ] if pieces[0].type == "variable_assignment" else []
+    if first is None or not equals:
+        operand, unsafe = _declared(walker.span(pieces[0].start_byte, pieces[-1].end_byte))
+        if unsafe:
+            walker.note_untrusted("declaration operand with a subscript bash evaluates")
+        return operand
+    # The parsed name stands (`A["x[y]"]`, which `_DECLARED` cannot read); the value
+    # runs on to the end of the operand (`=a\<newline>b`).
+    value = make_word(walker.span(equals[0].end_byte, pieces[-1].end_byte))
+    name_node = pieces[0].child_by_field_name("name")
+    index = (
+        name_node.child_by_field_name("index")
+        if name_node is not None and name_node.type == "subscript"
+        else None
+    )
+    if index is not None and not _NUMBER_SUBSCRIPT.fullmatch("[" + walker.text(index) + "]"):
+        # As for any operand read from its text: bash evaluates the subscript of what it
+        # reads as one word (`declare A[1+2]=(x)y`).
+        walker.note_untrusted("declaration operand with a subscript bash evaluates")
+    return Assignment(name=first.name, value=value, role=first.role)
 
 
 def _declaration_operand(walker: Walker, source: str, assignments: list) -> None:

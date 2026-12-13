@@ -387,6 +387,12 @@ def test_rule1_assignment_to_an_identifier_is_trusted(command):
     ("[[ a =~ ${A[\"1\"]} ]]", []),  # a quoted number ends where it shows
     ("[[ a =~ x${A['2']} ]]", []),
     ("[[ a =~ ${A[\"-1\"]} ]]", []),  # a signed index: the last element
+    ("[[ a =~ ${a[\"1+1\"]} ]]", []),  # one quoted string with no `]`: its end shows
+    # bash assigns `_` when asked, but never a positional or special parameter
+    # (`${1:=x}`: "cannot assign in this way"; `${1a=x}`: a bad substitution, #100).
+    ("echo ${_:=u}", [("_", "default")]),
+    ("echo ${1:=z} ${@:=z} ${1a=x}", []),
+    ("[[ a =~ ${1:=v} ]]", []),
     ('[[ a =~ "${A:=y}" ]]', [("A", "default")]),  # parsed as a string with an expansion
     ("[[ a =~ \"'\"${A:=y} ]]", [("A", "default")]),  # a quoted `'` opens no quote
     ("echo $${A:=y} \"$${A:=y}\"", []),  # `$$` takes the second dollar
@@ -425,6 +431,9 @@ KEPT_QUOTES = "single quotes in a double-quoted ${name:-word}, which bash expand
     ("[[ a =~ ${A[\"1\"]:=y} ]]", "${name:=word} the parser did not read as an expansion"),
     # A name the walker cannot read.
     ("echo ${!A:=y}", "${!name:=word}, which assigns a variable the walker cannot name"),
+    # Through `!`, a positional or special parameter names the variable (`$1`'s value).
+    ("echo ${!1:=y}", "${!name:=word}, which assigns a variable the walker cannot name"),
+    ("[[ a =~ ${!1:=y} ]]", "${name:=word} the parser did not read as an expansion"),
     ("for 1x in a; do :; done", NOT_IDENTIFIER),  # bash refuses the loop
     # Names whose write changes how bash runs or reads later code, set in these ways too.
     ("for PS4 in x; do :; done", "a variable bash runs as code (PS4, PROMPT_COMMAND, …) is set"),

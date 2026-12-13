@@ -201,7 +201,8 @@ class Assignment:
     grammar does not parse as an expansion, makes the tree untrusted instead. Writes a
     command makes by its meaning (``read X``, ``printf -v X``) are the caller's to judge,
     and variables bash sets itself (``BASH_REMATCH`` after ``=~``, ``PIPESTATUS``, ``_``)
-    are not reported."""
+    are not reported; a line's own ``${_:=x}`` is. A positional or special parameter is
+    never written this way (bash refuses ``${1:=x}``)."""
 
     name: str
     value: Word | None
@@ -2187,7 +2188,10 @@ def _expansion(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) ->
 
 INDIRECT = "!"  # an assignment through a name the walker cannot read (`${!x:=y}`)
 _NAME_AT = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*")
-_MAY_ASSIGN = re.compile(rb"\$\{!?[A-Za-z_][A-Za-z0-9_]*(?:\[|:?=)")
+_SOURCE_AT = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-]")
+_MAY_ASSIGN = re.compile(
+    rb"\$\{(?:!(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])|[A-Za-z_][A-Za-z0-9_]*)(?:\[|:?=)"
+)
 
 
 def _assigns_at(source: bytes, i: int) -> bool:
@@ -2205,8 +2209,8 @@ def _expansion_target(source: bytes, node: tree_sitter.Node) -> str | None:
     k += indirect
     target = kids[k] if len(kids) > k else None
     name = None
-    if target is not None and target.type == "variable_name":
-        name = target
+    if target is not None and target.type in ("variable_name", "special_variable_name"):
+        name = target  # `${_:=x}` sets `_`; `${!1:=x}` writes through `$1`'s value
     elif target is not None and target.type == "subscript":
         name = target.child_by_field_name("name")
         name = name if name is not None and name.type == "variable_name" else None
@@ -2216,7 +2220,13 @@ def _expansion_target(source: bytes, node: tree_sitter.Node) -> str | None:
         return INDIRECT if _MAY_ASSIGN.match(source, node.start_byte) else None
     if not _assigns_at(source, target.end_byte):
         return None
-    return INDIRECT if indirect else name.text.decode("utf-8", "surrogatepass")
+    if indirect:
+        return INDIRECT
+    if not _IDENTIFIER.fullmatch(name.text):
+        # `${1:=x}` and `${@:=x}`: bash refuses ("cannot assign in this way"); `${1a=x}`
+        # is a bad substitution. Neither writes (#100).
+        return None
+    return name.text.decode("utf-8", "surrogatepass")
 
 
 def _bracket_pairs(source: bytes) -> dict[int, int]:
@@ -2237,8 +2247,9 @@ def _bracket_pairs(source: bytes) -> dict[int, int]:
     return pairs
 
 
-# A key that is a number, signed or not, quoted or not: no `]` hides in it.
-_QUOTED_NUMBER_KEY = re.compile(rb"""\[(?:"[-+]?[0-9]+"|'[-+]?[0-9]+')\]""")
+# A key that is one quoted string with no `]` in it (and, in double quotes, no escape
+# or expansion that could hide one): it ends where it shows (`${a["1+1"]}`).
+_QUOTED_KEY = re.compile(rb"""\[(?:"[^"\\$`\]]*"|'[^'\]]*')\]""")
 
 
 def _default_target(source: bytes, start: int, brackets: dict[int, int]) -> str | None:
@@ -2248,15 +2259,17 @@ def _default_target(source: bytes, start: int, brackets: dict[int, int]) -> str 
     backslash, counts as assigning, the worst case."""
     i = start + 2
     indirect = source[i : i + 1] == b"!"
-    name = _NAME_AT.match(source, i + indirect)
+    # Through `!`, a positional or special parameter names the variable too
+    # (`${!1:=x}` assigns the variable `$1` names).
+    name = (_SOURCE_AT if indirect else _NAME_AT).match(source, i + indirect)
     if name is None:
         return None  # `${#x}`, `${1}`, `${@}`: bash assigns none of these this way
     i = name.end()
     if source[i : i + 1] == b"[":
         close = brackets.get(i, -1)
-        plain = _QUOTED_NUMBER_KEY.match(source, i) if close < 0 else None
+        plain = _QUOTED_KEY.match(source, i) if close < 0 else None
         if plain is not None:
-            close = plain.end() - 1  # `${A["1"]}`: a quoted number ends where it shows
+            close = plain.end() - 1  # `${A["1"]}`: the quoted key ends where it shows
         if close < 0:
             # Never closed, or a key with a quote or escape, which may hold the `]` that
             # really ends it (`${a[\]]:=x}`): the end is not proven, so it may assign.

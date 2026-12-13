@@ -7,6 +7,7 @@ worst case (``unknown`` stdin, a non-literal word, an untrusted tree, ``ParseRef
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import os
 import shutil
@@ -351,6 +352,150 @@ def test_rule1_assignment_to_a_non_identifier_is_untrusted(command):
 ])
 def test_rule1_assignment_to_an_identifier_is_trusted(command):
     assert NOT_IDENTIFIER not in bashwalker.walk(command).untrusted, command
+
+
+@pytest.mark.parametrize("command, writes", [
+    # The lines of #90: bash assigns each name, though no `variable_assignment` node does.
+    ("for SUDO_PROMPT in x; do :; done", [("SUDO_PROMPT", "loop")]),
+    ("for SUDO_PROMPT; do :; done", [("SUDO_PROMPT", "loop")]),  # the positional params
+    ("select SUDO_PROMPT in x; do :; done", [("SUDO_PROMPT", "loop"), ("REPLY", "loop")]),
+    ("echo ${SUDO_ASKPASS=/x}", [("SUDO_ASKPASS", "default")]),
+    ("echo ${SUDO_ASKPASS:=/x}", [("SUDO_ASKPASS", "default")]),
+    # In any word, quoted or not, nested, as an element of an array, in a here-doc body
+    # that expands, in a redirect target, a for list, a function, a substitution.
+    ('echo "${A:=y}"', [("A", "default")]),
+    ("echo ${A:-${B:=z}}", [("B", "default")]),
+    ("echo ${A:=${B=z}}", [("A", "default"), ("B", "default")]),
+    ("echo ${A[1]:=q}", [("A", "default")]),
+    ("cat <<E\n${A:=y}\nE", [("A", "default")]),
+    ("echo >${A:=f}", [("A", "default")]),
+    ("for i in ${A:=y}; do :; done", [("i", "loop"), ("A", "default")]),
+    ("f() { : ${A:=y}; }", [("A", "default")]),
+    ("echo $(: ${A=y})", [("A", "default")]),
+    ("case ${A:=y} in a) ;; esac", [("A", "default")]),
+    ("X=1 cmd ${A:=2}", [("X", "prefix"), ("A", "default")]),
+    ("declare -p ${A:=y}", [("A", "default")]),  # displays only, but the word assigns
+    # Expansions that assign nothing, and text bash does not expand.
+    ("echo ${A-x} ${A:-x} ${A:+x} ${A?} ${A//=/y} ${A/#=/y} ${#A} ${A}", []),
+    ("echo '${A:=y}' $'${A:=y}' \\${A:=y} \"\\${A:=y}\" # ${A:=y}", []),
+    ("cat <<'E'\n${A:=y}\nE", []),
+    ("cat <<'${A:=y}'\nx\n${A:=y}\n", []),  # a delimiter is never expanded
+    # A regex's quoted parts are not expanded, though the grammar keeps them in one node.
+    ("[[ a =~ '${A:=y}' ]]", []),
+    ("[[ a =~ x$'${A:=y}' ]]", []),
+    ("[[ a =~ \"'\"x'${A:=y}' ]]", []),
+    ("[[ a =~ ${A[1]} ]]", []),
+    ("[[ a =~ ${A[\"1\"]} ]]", []),  # a quoted number ends where it shows
+    ("[[ a =~ x${A['2']} ]]", []),
+    ("[[ a =~ ${A[\"-1\"]} ]]", []),  # a signed index: the last element
+    ("[[ a =~ ${a[\"1+1\"]} ]]", []),  # one quoted string with no `]`: its end shows
+    # bash assigns `_` when asked, but never a positional or special parameter
+    # (`${1:=x}`: "cannot assign in this way"; `${1a=x}`: a bad substitution, #100).
+    ("echo ${_:=u}", [("_", "default")]),
+    ("echo ${1:=z} ${@:=z} ${1a=x}", []),
+    ("[[ a =~ ${1:=v} ]]", []),
+    ('[[ a =~ "${A:=y}" ]]', [("A", "default")]),  # parsed as a string with an expansion
+    ("[[ a =~ \"'\"${A:=y} ]]", [("A", "default")]),  # a quoted `'` opens no quote
+    ("echo $${A:=y} \"$${A:=y}\"", []),  # `$$` takes the second dollar
+    ("echo $$${A:=y}", [("A", "default")]),
+    ("[[ y =~ [$${A:=y}] ]] && [[ y =~ \\$$${A:=y} ]]", []),  # also in a regex node
+    ("[[ a =~ $$'${A:=y}\\'$ ]]", []),  # `$$` then a plain `'…'`, not `$'…'`
+    # In double quotes a pattern word's quotes quote, a default word's are text.
+    ("[[ a =~ x\"${X#'${A:=y}'}\" ]]", []),
+    ("[[ a =~ x\"${X/a/${Y:-'${A:=y}'}}\" ]]", []),
+    ("[[ a =~ ${X:-'${A:=y}'} ]]", []),
+    ("[[ a =~ x\"${a^^'${A:=y}'}\" ]]", []),  # case conversion takes a pattern too
+    ("[[ a =~ x\"${a,'${A:=y}'}\" ]]", []),
+    ("[[ a =~ ${a[\"1\"+1]} ]]", []),  # plain text and quoted strings: the key's end shows
+    ("[[ a =~ ${a[1\"2\"]} ]]", []),
+    # Single quotes that quote: unquoted, a pattern operator, a fresh substitution.
+    ("echo ${X:-'${A:=y}'} \"${X#'${A:=y}'}\" \"$(: ${X:-'${A:=y}'})\"", []),
+    # A `$'…'` that can decode to no `$` or backtick expands nothing.
+    ("echo \"${X:-$'a\\tb'}\"", []),
+    # A pattern or replacement word reads quotes afresh, also around a nested default.
+    ("echo \"${X/a/'${A:=y}'}\" \"${X/a/${Y:-'${A:=y}'}}\" \"${X:-${Y#'${A:=y}'}}\"", []),
+])
+def test_writes_through_loops_and_default_expansions_are_reported(command, writes):
+    """#90: a variable the line writes through shell syntax is an assignment, so a caller
+    that refuses writes to a protected name sees it."""
+    walked = bashwalker.walk(command)
+    assert [(a.name, a.role) for a in walked.assignments] == writes, command
+    assert all(a.value is None for a in walked.assignments if a.role in ("loop", "default"))
+    assert not walked.untrusted, (command, walked.untrusted)
+
+
+KEPT_QUOTES = "single quotes in a double-quoted ${name:-word}, which bash expands"
+
+
+@pytest.mark.parametrize("command, feature", [
+    # The grammar reads a `=~` regex as text; bash expands it and assigns A.
+    ("[[ a =~ ${A:=y} ]]", "${name:=word} the parser did not read as an expansion"),
+    ("[[ a =~ x${A[1]=y} ]]", "${name:=word} the parser did not read as an expansion"),
+    ("[[ a =~ '${B}'${A:=y} ]]", "${name:=word} the parser did not read as an expansion"),
+    ("[[ a =~ $$${A:=y} ]]", "${name:=word} the parser did not read as an expansion"),
+    ("[[ a =~ \\$${A:=y} ]]", "${name:=word} the parser did not read as an expansion"),
+    # A key whose `]` may be escaped or quoted: where the subscript ends is not proven.
+    ("[[ a =~ ${A[\\]]:=y} ]]", "${name:=word} the parser did not read as an expansion"),
+    ("[[ a =~ ${A[']']:=y} ]]", "${name:=word} the parser did not read as an expansion"),
+    ("[[ a =~ ${A[\"1\"]:=y} ]]", "${name:=word} the parser did not read as an expansion"),
+    ("[[ a =~ ${A[\"1\"+1]:=y} ]]", "${name:=word} the parser did not read as an expansion"),
+    # A name the walker cannot read.
+    ("echo ${!A:=y}", "${!name:=word}, which assigns a variable the walker cannot name"),
+    # Through `!`, a positional or special parameter names the variable (`$1`'s value).
+    ("echo ${!1:=y}", "${!name:=word}, which assigns a variable the walker cannot name"),
+    ("[[ a =~ ${!1:=y} ]]", "${name:=word} the parser did not read as an expansion"),
+    ("[[ a =~ x\"${X:-'${A:=y}'}\" ]]", "${name:=word} the parser did not read as an expansion"),
+    ("[[ a =~ x\"${X:-${Y:-'${A:=y}'}}\" ]]",
+     "${name:=word} the parser did not read as an expansion"),
+    ("for 1x in a; do :; done", NOT_IDENTIFIER),  # bash refuses the loop
+    # Names whose write changes how bash runs or reads later code, set in these ways too.
+    ("for PS4 in x; do :; done", "a variable bash runs as code (PS4, PROMPT_COMMAND, …) is set"),
+    ("echo ${PROMPT_COMMAND:=id}", "a variable bash runs as code (PS4, PROMPT_COMMAND, …) is set"),
+    # In double quotes the single quotes of a default word are text: bash assigns A and
+    # runs `id`, but the grammar reads them as quoting.
+    ("echo \"${X:-'${A:=y}'}\"", KEPT_QUOTES),
+    ("echo \"${X:+'$(id)'}\"", KEPT_QUOTES),
+    ("echo \"${X=$'`id`'}\"", KEPT_QUOTES),
+    ("echo \"${X:-$'\\x24(id)'}\"", KEPT_QUOTES),  # decoded to `$(id)`, then run
+    ("echo \"${X:-a'${A:=y}'}\"", KEPT_QUOTES),  # in a concatenation
+    ("echo \"${X:-${Y:-'$(id)'}}\"", KEPT_QUOTES),  # a default in a default
+    ("cat <<E\n${X:-'$(id)'}\nE", KEPT_QUOTES),
+])
+def test_writes_the_walker_cannot_name_are_untrusted(command, feature):
+    assert feature in bashwalker.walk(command).untrusted, command
+
+
+def test_a_quoted_bracket_in_a_key_does_not_end_the_name():
+    # The subscript node ends the name, so the `:=` after a quoted `]` is found and a
+    # quoted `[` hides none. The key is arithmetic on a name, untrusted either way.
+    for line, writes in (('echo ${A["]"]:=x}', [("A", "default")]), ('echo ${A["["]}', [])):
+        assert [(a.name, a.role) for a in bashwalker.walk(line).assignments] == writes, line
+
+
+def test_the_bracket_map_marks_keys_with_quotes_in_one_pass():
+    # Each key's quotes and backslashes are counted in the pass that pairs its brackets,
+    # so nested keys are not scanned again (#99): -1 marks a key that holds one.
+    from bashwalker.core import _bracket_pairs
+
+    assert _bracket_pairs(b"a[b[c]d]") == {3: 5, 1: 7}
+    assert _bracket_pairs(b"a[b['c']d]") == {3: -1, 1: -1}
+    assert _bracket_pairs(b"a[b[c]\\]]x[") == {3: 5, 1: -1}
+
+
+@pytest.mark.parametrize("line", [
+    "[[ a =~ " + "${a[" * 2000 + " ]]",
+    # Balanced and nested: no key is scanned again for a quote (#99).
+    "[[ a =~ " + "${a[" * 20000 + "]}" * 20000 + " ]]",
+])
+def test_the_unparsed_default_expansion_scan_is_linear(line):
+    # Many `${a[`, never closed or nested, in text the grammar does not parse as
+    # expansions: each is checked against one bracket map, not by scanning the rest of
+    # the line or its own key (Rule 5).
+    start = time.perf_counter()
+    bashwalker.untrusted_features(
+        bashwalker.parse_source(line.encode()), line.encode()
+    )
+    assert time.perf_counter() - start < 1.0
 
 
 def test_rule1_quoted_text_is_trusted():
@@ -1783,6 +1928,22 @@ def test_rule5_limits_are_the_callers():
     with pytest.raises(bashwalker.ParseRefused, match="work budget"):
         bashwalker.walk("a; b; c", bashwalker.Limits(max_work=3))
     assert len(bashwalker.walk("a; b; c").invocations) == 3
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["a", "a; b; c", "echo $(cat <x) >y", "for i in 1 2; do bash -c 'echo $i'; done"],
+)
+def test_rule5_walk_reports_the_work_it_used(line):
+    # #91: a caller sharing one budget across nested walks needs each walk's count.
+    work = bashwalker.walk(line).work
+    assert work > 0
+    assert bashwalker.walk(line, bashwalker.Limits(max_work=work)).work == work
+    with pytest.raises(bashwalker.ParseRefused, match="work budget exceeded"):
+        bashwalker.walk(line, bashwalker.Limits(max_work=work - 1))
+    # The recipe of §8.4 keeps the caller's other limits.
+    limits = bashwalker.Limits(max_input_bytes=64, max_depth=50)
+    assert bashwalker.walk(line, dataclasses.replace(limits, max_work=work)).work == work
 
 
 def test_rule5_rejoined_declaration_words_are_linear(monkeypatch):

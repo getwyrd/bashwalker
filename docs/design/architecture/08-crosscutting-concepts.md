@@ -191,6 +191,17 @@ There is no file kind: a path can name any descriptor at run time, so `<path` gi
 so the size cap is checked before encoding and again before parsing. Callers can pass their
 own limits.
 
+`Walk.work` is the number of nodes the walk visited, the count `max_work` bounds: walking
+the same line again under the same limits with only `max_work` lowered to `w.work`
+(`dataclasses.replace(limits, max_work=w.work)`) succeeds, and one node less raises
+`ParseRefused("work budget exceeded")`. A caller that walks text found inside a line again
+(the text of `bash -c '…'` or `eval '…'`) shares one budget across the outer walk and every
+nested one: it passes each nested walk its own limits with `max_work` set to what is left,
+`replace(limits, max_work=remaining)`, and subtracts that walk's `work` (#91). Building a
+fresh `Limits(max_work=remaining)` would reset `max_input_bytes` and `max_depth` to their
+defaults. Those two still apply per walk, and parsing is not charged to the budget: the size
+cap bounds it.
+
 ## 8.5 The differential test
 
 Rule 1's list is checked by sampling, not proven complete. `tests/test_differential.py`
@@ -215,6 +226,18 @@ differ: an interactive shell may confirm anything that changes the system, and a
 guard may block only pushes to protected branches. The same facts serve both (ADR-0007). The helpers `command_head()` and
 `may_rewire_stdin()` are facts too: what runs, and whether it can change the shell's own
 stdin.
+
+`Walk.assignments` holds the variables the line names for writing in shell syntax, so a
+caller can refuse a write to a name it protects: a `variable_assignment` (`prefix`,
+`declaration`, `standalone`), the name of a `for` or `select` loop and `select`'s `REPLY`
+(`loop`), and the name in `${name=word}` or `${name:=word}` in any word (`default`), with
+no value for the last two (#90). Variables bash sets itself as a side effect are not
+reported: `BASH_REMATCH` after `=~`, `PIPESTATUS`, `_`, `?` and the other variables bash
+maintains, which a line cannot set to a value of its choosing this way (a line's own
+`${_:=x}` is reported; bash refuses `${1:=x}`, so it is not). A write whose name the walker cannot read (`${!x:=y}`, a `${name:=word}` in
+a `=~` regex, which the grammar reads as text) makes the tree untrusted. Writes a command
+makes by its meaning (`read X`, `printf -v X`, `mapfile`, `getopts`) are the caller's to
+judge from the command's words.
 
 ## 8.7 Errors never quote the input
 

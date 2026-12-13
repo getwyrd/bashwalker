@@ -2219,6 +2219,7 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
     slice_of: dict[int, tuple[int, int]] = {}
     value_at: dict[int, int] = {}  # where a word node's value word sits in the walk's words
     words_from = len(walker.layer.assignments)
+    published_from = len(walker.layer.words)  # this command's part of the walk's words
     for child in word_nodes:
         if child.is_named:
             before = len(walker.layer.assignments)
@@ -2277,9 +2278,10 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
         layer[words_from:] = rebuilt
         assignments[:] = mine
         if stale:
-            published[:] = [
+            # Only this command's part, so a line of many stays linear (Rule 5, #76).
+            published[published_from:] = [
                 stale[k] if k in stale else w
-                for k, w in enumerate(published)
+                for k, w in enumerate(published[published_from:], published_from)
                 if k not in stale or stale[k] is not None
             ]
     for child in others + unread + [w for w in fd_words if w.is_named]:

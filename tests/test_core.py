@@ -1770,6 +1770,40 @@ def test_rule5_limits_are_the_callers():
     assert len(bashwalker.walk("a; b; c").invocations) == 3
 
 
+def test_rule5_rejoined_declaration_words_are_linear(monkeypatch):
+    # #55: a rejoined declaration operand swaps its fragment's value in the walk's words.
+    # That must touch only this command's part, or a line of N such declarations does N²
+    # work the work budget never counts.
+    copied = []
+
+    class Counted(list):
+        def __iter__(self):
+            for item in super().__iter__():
+                copied.append(1)
+                yield item
+
+        def __getitem__(self, key):
+            got = super().__getitem__(key)
+            copied.extend([1] * (len(got) if isinstance(key, slice) else 1))
+            return got
+
+    class CountedWalk(core.Walk):
+        def __setattr__(self, name, value):
+            if name == "words" and not isinstance(value, Counted):
+                value = Counted(value)
+            super().__setattr__(name, value)
+
+    monkeypatch.setattr(core, "Walk", CountedWalk)
+    limits = bashwalker.Limits(max_input_bytes=1 << 20, max_work=1 << 20)
+    for n in (300, 2000):
+        copied.clear()
+        walked = bashwalker.walk("export A=x\\\ny;" * n, limits)
+        assert [w.text for w in walked.words[:3]] == ["xy", "export", "A=xy"]
+        # Three words a command; the checks after the walk read the list a few times. A
+        # rebuild of the whole list per command would read it about n² times.
+        assert len(copied) <= 30 * n, (n, len(copied))
+
+
 def test_rule5_prefix_reclassification_is_linear(monkeypatch):
     # #76: a command whose words may expand to nothing (`a=1 $e`) makes its prefixes
     # standalone. That must touch only its own records, not the walk's whole list, or a

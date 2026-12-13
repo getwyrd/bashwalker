@@ -943,6 +943,10 @@ def _masks(root: tree_sitter.Node, size: int) -> tuple[bytearray, bytearray]:
     return single, quoted
 
 
+# A backslash bash removes inside a backtick substitution before it parses the command
+# there (bash manual, "Command Substitution"): before `$`, a backslash or a newline. A
+# backslash before a backtick is a nested substitution, flagged on its own.
+_BACKTICK_ESCAPE = re.compile(rb"\\[$\\\n]")
 # The operators whose word bash expands with the quoting of the surrounding text:
 # in double quotes a single quote in that word is an ordinary character.
 _DEFAULT_OPERATORS = frozenset(
@@ -1292,6 +1296,11 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
         if node.type == "command_substitution" and node.text.startswith(b"`"):
             if b"\\`" in node.text:
                 note("backtick substitution nested in a backtick substitution")
+            if _BACKTICK_ESCAPE.search(node.text, 1, len(node.text) - 1):
+                # In backticks bash drops the backslash of `\$`, `\\` and `\<newline>` before
+                # it parses the command, also inside single quotes there; the grammar
+                # parses the text as written (`` `printf %s 'a\\b'` `` passes `a\b`, #122).
+                note("backslash bash removes in a backtick substitution before parsing it")
             if re.search(rb"(?<!\\)`", node.text[1:-1]):
                 # An unescaped backtick cannot be inside one: the grammar merged two
                 # (`` `id` `rm x` `` parses as one substitution running "id` `rm").

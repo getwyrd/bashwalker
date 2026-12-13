@@ -947,6 +947,19 @@ def _masks(root: tree_sitter.Node, size: int) -> tuple[bytearray, bytearray]:
 # there (bash manual, "Command Substitution"): before `$`, a backslash or a newline. A
 # backslash before a backtick is a nested substitution, flagged on its own.
 _BACKTICK_ESCAPE = re.compile(rb"\\[$\\\n]")
+_BACKTICK_ESCAPE_QUOTED = re.compile(rb'\\[$\\\n"]')
+
+
+def _in_double_quotes(node: tree_sitter.Node) -> bool:
+    """Whether a double-quoted string encloses ``node`` within the same substitution. Also
+    through an expansion (`"${a:+`…`}"`), where bash reads the backtick text otherwise:
+    flagging that too fails closed."""
+    parent = node.parent
+    while parent is not None and parent.type not in _QUOTE_RESET:
+        if parent.type == "string":
+            return True
+        parent = parent.parent
+    return False
 # The operators whose word bash expands with the quoting of the surrounding text:
 # in double quotes a single quote in that word is an ordinary character.
 _DEFAULT_OPERATORS = frozenset(
@@ -1296,10 +1309,12 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
         if node.type == "command_substitution" and node.text.startswith(b"`"):
             if b"\\`" in node.text:
                 note("backtick substitution nested in a backtick substitution")
-            if _BACKTICK_ESCAPE.search(node.text, 1, len(node.text) - 1):
+            escape = _BACKTICK_ESCAPE_QUOTED if _in_double_quotes(node) else _BACKTICK_ESCAPE
+            if escape.search(node.text, 1, len(node.text) - 1):
                 # In backticks bash drops the backslash of `\$`, `\\` and `\<newline>` before
                 # it parses the command, also inside single quotes there; the grammar
                 # parses the text as written (`` `printf %s 'a\\b'` `` passes `a\b`, #122).
+                # In double quotes `\"` loses its backslash too (`"`printf %s 'a\"b'`"`).
                 note("backslash bash removes in a backtick substitution before parsing it")
             if re.search(rb"(?<!\\)`", node.text[1:-1]):
                 # An unescaped backtick cannot be inside one: the grammar merged two

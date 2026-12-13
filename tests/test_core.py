@@ -52,6 +52,8 @@ UNTRUSTED = {
     "printf %s `printf %s 'a\\\\b'`": "backslash bash removes in a backtick",
     "printf %s `printf %s 'a\\$b'`": "backslash bash removes in a backtick",
     'echo `echo "\\$HOME"`': "backslash bash removes in a backtick",
+    # In double quotes `\"` loses its backslash too (bash 5.3.9 passes `a"b`).
+    """printf %s "`printf %s 'a\\"b'`\"""": "backslash bash removes in a backtick",
     "inside [ ]": "word the parser read across whitespace",
     "HOME=/dev <<<$x\nif git push origin main; then :; fi": "continued across a line break",
     "declare -a 'x[$(touch m)]=1'": "subscript bash evaluates",
@@ -442,6 +444,7 @@ def test_unusual_text_that_may_write_in_an_unparsed_word_fails_closed(command):
     "x=`id -u`",
     "printf %s `printf %s 'a\\xb'`",  # bash keeps a backslash before other characters
     "echo `echo a\\ b`",
+    "printf %s `printf %s 'a\\\"b'`",  # unquoted, bash keeps the backslash of `\"`
 ])
 def test_backticks_without_a_removed_backslash_stay_trusted(command):
     """#122: only `\\$`, `\\\\` and `\\<newline>` lose their backslash in backticks."""

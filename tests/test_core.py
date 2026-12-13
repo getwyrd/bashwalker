@@ -54,6 +54,7 @@ UNTRUSTED = {
     'echo `echo "\\$HOME"`': "backslash bash removes in a backtick",
     # In double quotes `\"` loses its backslash too (bash 5.3.9 passes `a"b`).
     """printf %s "`printf %s 'a\\"b'`\"""": "backslash bash removes in a backtick",
+    """printf %s " `printf %s 'a\\"b'`\"""": "backslash bash removes in a backtick",  # blank first
     "inside [ ]": "word the parser read across whitespace",
     "HOME=/dev <<<$x\nif git push origin main; then :; fi": "continued across a line break",
     "declare -a 'x[$(touch m)]=1'": "subscript bash evaluates",
@@ -443,11 +444,13 @@ def test_double_quoted_backticks_are_found_in_one_pass():
     """#122: the backtick substitutions in double quotes, up to the nearest substitution."""
     from bashwalker.core import _double_quoted_backticks, _iter_nodes, parse_source
 
-    tree = parse_source(b'echo "`a`" `b` "$(echo `c`)" "${x:+`d`}"')
+    # (A bare `${x:+`d`}` is a plain word to the grammar; a quoted word inside makes it a
+    # substitution.)
+    tree = parse_source(b'echo "`a`" `b` "$(echo `c`)" "${x:+`d "e"`}"')
     marked = {
         n.text for n in _iter_nodes(tree.root_node) if n.id in _double_quoted_backticks(tree.root_node)
     }
-    assert marked == {b"`a`", b"`d`"}
+    assert marked == {b"`a`", b'`d "e"`'}
 
 
 @pytest.mark.parametrize("command", [

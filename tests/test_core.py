@@ -1512,6 +1512,33 @@ def test_words_after_a_heredoc_delimiter_with_no_command_are_untrusted():
     assert any("no command to take them" in f for f in found), found
 
 
+@pytest.mark.parametrize("line", [
+    ": # 2\\\n<<E\nx\nE\n",  # the comment keeps its backslash (#103)
+    "echo ok # 0\\\n<<E\nx\nE\n",
+    "cat a\\\n<<EOF\nx\nEOF\n",  # `a` is no descriptor (#105)
+])
+def test_a_heredoc_operator_after_a_continued_line_keeps_its_flag(line):
+    """#103, #105: these lines are walked as written, and bash reads a here-doc with no
+    descriptor in each. The operator's records say so: the text before the line break is
+    not taken for one."""
+    walked = bashwalker.walk(line)
+    assert walked.redirects
+    assert all(r.heredoc_operator and r.descriptor is None for r in walked.redirects)
+    assert "backslash-newline" in walked.untrusted
+
+
+@pytest.mark.parametrize("line, reason", [
+    (": # 2\\\n<<E\nx\nE\n", "backslash-newline"),  # #103
+    ("cat a\\\n<<EOF\nx\nEOF\n", "backslash-newline"),  # #105
+    ("echo @\\\n(foo)", "backslash-newline"),  # #108
+    (": </dev/null {v['a\\\nb']}>/dev/null", "arithmetic"),  # #110: a quoted pair, text
+    ('export"" A=1', "arithmetic"),  # #115: no continuation
+])
+def test_the_follow_ups_of_line_continuations_stay_untrusted(line, reason):
+    """#134: the lines proposal 0002 lists. Their facts are best-effort."""
+    assert any(reason in f for f in bashwalker.walk(line).untrusted)
+
+
 def test_heredoc_body_after_a_comment_ending_in_a_backslash():
     # bash 5.3 feeds `\n`: a backslash in a comment escapes nothing, so the line ends at the
     # newline after it. The tree is untrusted for the backslash-newline either way.

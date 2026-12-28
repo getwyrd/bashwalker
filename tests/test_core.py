@@ -1449,6 +1449,20 @@ def test_removing_continuations_drops_no_reason(line):
     assert "backslash-newline" in bashwalker.walk(line).untrusted
 
 
+@pytest.mark.parametrize("line, body", [
+    ("cat <<'E'\n\\\nx\nE\n", "\\\nx\n"),
+    ('cat <<"E"\n\\\n\\\nx\nE\n', "\\\n\\\nx\n"),
+    ("cat <<'E' \\\n -n\n\\\nx\nE\n", "\\\nx\n"),  # one on the command line too
+])
+def test_a_continuation_that_starts_a_quoted_heredoc_body_is_kept(line, body):
+    """#131: bash keeps a backslash-newline in a quoted here-doc body (5.3.9 prints it),
+    also as its first line, which the grammar places before the body."""
+    walked = bashwalker.walk(line)
+    assert [r.feed.value for r in walked.redirects] == [body]
+    assert [c.word.text for c in walked.construct_words] == [body]
+    assert "backslash-newline" in walked.untrusted
+
+
 def test_a_trailing_continuation_is_removed_as_bash_c_does():
     walked = bashwalker.walk("printf ok\\\n")
     assert [[w.text for w in i.words] for i in walked.invocations] == [["printf", "ok"]]

@@ -3339,6 +3339,25 @@ def _continuation_in(
     return kept, unclear
 
 
+def _in_quoted_heredoc(root: tree_sitter.Node, source: bytes, at: list[int]) -> bool:
+    """Whether a continuation at ``at`` lies in the lines bash reads as the body of a
+    here-doc with a quoted delimiter, where it is text. The grammar's body node may start
+    after one the body begins with (`cat <<'E'`, then `\\` alone on a line), which it takes
+    for a word of the command line, so the lines are taken from the source (#131)."""
+    for node in _iter_nodes(root):
+        if node.type != "heredoc_redirect" or not any(
+            c.type == "heredoc_start" and any(q in c.text for q in (b"'", b'"', b"\\"))
+            for c in node.children
+        ):
+            continue
+        start = _heredoc_start(node, source)
+        if start is not None:
+            k = bisect.bisect_left(at, start)
+            if k < len(at) and at[k] < node.end_byte:
+                return True
+    return False
+
+
 def _normalized(
     tree: tree_sitter.Tree, data: bytes
 ) -> tuple[tree_sitter.Tree, bytes, list[int]] | str | None:
@@ -3356,7 +3375,7 @@ def _normalized(
     kept, unclear = _continuation_in(tree.root_node, at)
     if unclear:
         return UNREMOVED
-    if kept:
+    if kept or _in_quoted_heredoc(tree.root_node, data, at):
         return None
     pieces, last = [], 0
     for i in at:

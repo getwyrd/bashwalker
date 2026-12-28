@@ -3551,8 +3551,11 @@ UNREADABLE = -1
 
 _ASSIGNMENT_WORD = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
 # A word bash reads as an assignment before the command: an identifier, written as it
-# is (no quote or escape in it), then an optional subscript and `=` or `+=`.
-_PREFIX_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=", re.ASCII)
+# is (no quote or escape in it), then an optional subscript and `=` or `+=`. A `]` in the
+# subscript's quotes does not close it (`B['key]=value']` is a command name, #124).
+_PREFIX_ASSIGNMENT = re.compile(
+    r"""[A-Za-z_][A-Za-z0-9_]*(?:\[(?:'[^']*'|"[^"\\]*"|[^\]'"\\])*\])?\+?=""", re.ASCII
+)
 
 
 def _is_late_prefix(walker: Walker, start: int, end: int) -> bool:

@@ -48,7 +48,10 @@ The reasons come from two places:
   continuation runs through is read (`1\<newline>2>x` is descriptor 12); a prefix value,
   a here-string's word or a declaration keyword is one word with what follows it
   (`export\<newline>foo` runs `exportfoo`). Where the first tree cannot show what bash
-  keeps, the line is walked as written, with best-effort facts. Pieces that only touch
+  keeps, the line is walked as written, with best-effort facts. So is a line with a
+  continuation in a here-doc's delimiter, which bash removes: `<<\<newline>E` and
+  `<<E\<newline>F` have the delimiters `E` and `EF`, and in an unquoted here-doc a line
+  `E\<newline>` joined to an empty one ends the body (#137). Pieces that only touch
   (`A=(x)y`, which the grammar splits) are still joined after the parse.
 - `walk()` adds the reasons that need the whole walk: arithmetic (below), a variable bash
   runs as code (`PS4`, `PROMPT_COMMAND`, …), an option that changes how bash reads the
@@ -57,7 +60,9 @@ The reasons come from two places:
   running before another command (`eval`, `source`, a trap, an unreadable command word)
   (ADR-0010), assigned text holding a substitution, words after a redirect with no command
   to take them, and the forms the walker meets while
-  visiting (a declaration or `unset` operand with a subscript, a construct word the
+  visiting (a command after a prefix whose value the grammar splits, which takes the
+  value's `y` for the command name in `A=(x)y ls`, #114; a declaration or `unset` operand
+  with a subscript, a construct word the
   grammar splits where bash does not, such as `a\|b)` or a carriage return, a
   `[[ … ]]` comparison with no word right after its operator, a `[[ … ]]` test bash
   rejects as the walker reads its words (`[[ -a -a -a ]]`, `[[ -q x ]]`, a line break
@@ -78,7 +83,8 @@ expression in many places, and a subscript in that value runs its command substi
 `$((X))` with `X='a[$(id)]'` runs `id`. Since #12, arithmetic is trusted only when it is
 literal numbers. Any of these makes the tree untrusted:
 - a name, `$` or backtick in an arithmetic context or an array index;
-- a `-i` declaration or a write to one of bash's integer variables;
+- a `-i` declaration or a write to one of bash's integer variables (but not `wait -p`,
+  which unsets the variable first, #16);
 - a value bash may reparse as a compound assignment;
 - an indirect `${!name}`, or a `coproc`.
 
@@ -213,6 +219,13 @@ nested one: it passes each nested walk its own limits with `max_work` set to wha
 fresh `Limits(max_work=remaining)` would reset `max_input_bytes` and `max_depth` to their
 defaults. Those two still apply per walk, and parsing is not charged to the budget: the size
 cap bounds it.
+
+The budget does not cover the scans of the whole tree either: `untrusted_features()` and the
+arithmetic rule run before and after the walk, not in it. Some do work at each level for all
+that is inside it, so `walk()` checks `max_depth` in one pass right after parsing, before any
+scan (#173). A new scan should not start over from every match or look back over the whole
+line for every node: the depth limit does not bound that, only the size cap does. A caller of `untrusted_features()` itself
+gets no depth check (§3.2).
 
 ## 8.5 The differential test
 

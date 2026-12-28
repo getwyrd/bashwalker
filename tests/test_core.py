@@ -291,6 +291,49 @@ def test_rule1_names_each_feature(command):
     assert any(UNTRUSTED[command] in f for f in found), (command, found)
 
 
+LONE_DOLLAR = "lone `$` the parser joined to the word after it"
+
+
+@pytest.mark.parametrize("command", [
+    "<<<$ echo ran",  # bash runs `echo ran`
+    "<<< $ echo ran",
+    "<<<$\techo ran",
+    "<<<$\necho ran",
+    "<<<$\recho ran",  # bash: one word, `$<CR>echo`
+    "<<<$ $ echo ran",
+    "cat <<<$ echo",  # bash passes `echo`
+    ">$ echo ran",
+    "<$ cat x",
+    ">$ $x echo",
+    '>$ "x" echo',  # read as a translated string
+    "echo a >$ 2>x",
+    "echo $(<$ cat)",
+    "for i in $ a; do :; done",  # bash: two words
+    "a=($ b)",
+    "x=$ echo hi",
+])
+def test_rule1_a_lone_dollar_joined_to_the_next_word_is_untrusted(command):
+    """#143: bash ends a word at a `$` before a blank; the grammar reads on to the next
+    word, so the command after a redirect to `$` was missing from a trusted walk."""
+    assert LONE_DOLLAR in bashwalker.walk(command).untrusted, command
+
+
+@pytest.mark.parametrize("command, words", [
+    ("<<<a$ echo ran", ["echo", "ran"]),
+    ('<<<"$" echo ran', ["echo", "ran"]),
+    ("<<<\\$ echo ran", ["echo", "ran"]),
+    (">a$ echo ran", ["echo", "ran"]),
+    ("echo $ x", ["echo", "$", "x"]),
+    ('echo "$ a" b', ["echo", "$ a", "b"]),
+    ('echo "costs $ 5"', ["echo", "costs $ 5"]),
+    ("<<<$x echo ran", ["echo", "ran"]),
+])
+def test_a_dollar_the_grammar_reads_as_bash_does_stays_trusted(command, words):
+    walked = bashwalker.walk(command)
+    assert not walked.untrusted, (command, walked.untrusted)
+    assert [w.text for w in walked.invocations[0].words] == words
+
+
 COPROC = "coproc, whose command runs in a subshell the walker does not model"
 
 
@@ -374,13 +417,91 @@ def test_a_word_split_from_a_prefix_value_is_read_whole_before_it_is_a_prefix():
     assert [w.text for w in walked.invocations[0].words] == ["Aé=1", "printf", "ok"]
     assert [(a.name, a.role) for a in walked.assignments] == [("A", "prefix")]
     assert "assignment to a name that is not a bash identifier" in walked.untrusted
-    # Touching pieces with no continuation still recover, trusted.
+    # Touching pieces with no continuation still recover, but the tree's command name is
+    # the value's `y`, so the tree is untrusted (#114).
     walked = bashwalker.walk("A=(x)y B=1 printf ok")
     assert [w.text for w in walked.invocations[0].words] == ["printf", "ok"]
     assert [(a.name, a.value.text, a.role) for a in walked.assignments] == [
         ("A", "(x)y", "prefix"), ("B", "1", "prefix")
     ]
-    assert not walked.untrusted
+    assert walked.untrusted == (NAME_TAKEN,)
+
+
+NAME_TAKEN = "command name the parser took from the word before it"
+
+
+@pytest.mark.parametrize("command, words, writes", [
+    ("A=(x)y > /dev/null printf ok", ["printf", "ok"], [("A", "prefix")]),
+    ("A=(x)y 2>&1 printf ok", ["printf", "ok"], [("A", "prefix")]),
+    ("A=(x)y >/dev/null </x printf ok", ["printf", "ok"], [("A", "prefix")]),
+    ("A=(x)y <<E printf ok\nb\nE\n", ["printf", "ok"], [("A", "prefix")]),
+    ("A=(x)y > /dev/null B=1 printf ok", ["printf", "ok"], [("A", "prefix"), ("B", "prefix")]),
+    ("A=(x)y B=1 > /dev/null printf ok", ["printf", "ok"], [("A", "prefix"), ("B", "prefix")]),
+    # No command: bash keeps the assignments in the shell.
+    ("A=(x)y > /dev/null", [""], [("A", "standalone")]),
+    ("A=(x)y > /dev/null B=1", [""], [("A", "standalone"), ("B", "standalone")]),
+    # A word that may expand to nothing proves no command, as without the redirect.
+    ("A=(x)y > /dev/null $c", ["$c"], [("A", "standalone")]),
+])
+def test_a_command_filed_under_a_redirect_after_a_split_prefix_is_found(command, words, writes):
+    """#114: the grammar takes the `y` of `A=(x)y` for the command name and files the
+    command under the redirect. The walk gave an empty command word, in a trusted tree,
+    so no check that depends on the command saw it."""
+    walked = bashwalker.walk(command)
+    (invocation,) = walked.invocations
+    assert [w.text for w in invocation.words] == words
+    assert [(a.name, a.role) for a in walked.assignments] == writes
+    assert list(invocation.assignments) == walked.assignments
+    assert NAME_TAKEN in walked.untrusted
+
+
+@pytest.mark.parametrize("command", [
+    "A=(x)y let X",  # with X='a[$(id)]' bash runs id
+    "A=(x)y B=1 let X",
+    "A=(x)y > /dev/null let X",
+    'A=(x)"y" let X',
+    "A=a<(id) let X",
+    'A=(x)y read "$v"',
+    'A=(x)y test -v "$n"',
+    "A=(x)y export OPTIND=$X",
+    "A=(x)y coproc ls",
+])
+def test_no_command_after_a_split_prefix_is_trusted(command):
+    """#159: the checks for arithmetic and coproc read the command from the tree, which names
+    the value's `y`, so each of these lines was trusted."""
+    assert NAME_TAKEN in bashwalker.walk(command).untrusted, command
+
+
+@pytest.mark.parametrize("command", [
+    "A=(x) > /dev/null printf ok", "A=1 > /dev/null printf ok", "cat <<<a<(echo b)",
+    "declare A[1]=(x)y",
+])
+def test_a_command_name_the_grammar_reads_right_stays_trusted(command):
+    assert not bashwalker.walk(command).untrusted, command
+
+
+@pytest.mark.parametrize("command", [
+    "A=(x)y B['key]=value'] printf ok",  # no continuation: was a trusted walk
+    "A=(x)y B\\\n['key]=value'] printf ok",
+    'A=(x)y B["key]=value"] printf ok',
+])
+def test_a_quoted_bracket_does_not_end_a_prefix_subscript(command):
+    """#124: bash finds no `]=` outside the quotes, so the word is the command it runs
+    (bash 5.3.9: "B[key]=value]: command not found"), not a prefix assignment."""
+    walked = bashwalker.walk(command)
+    assert [w.text for w in walked.invocations[0].words] == ["B[key]=value]", "printf", "ok"]
+    assert [a.name for a in walked.assignments] == ["A"]
+    assert walked.untrusted
+
+
+@pytest.mark.parametrize("word, name", [
+    ("B[1]=2", "B"), ("B[1]+=2", "B"), ("B['k']=2", "B"), ('B["k"]=2', "B"),
+    ("B['k]']=2", ""),  # an assignment whose name the walker does not read
+])
+def test_a_closed_prefix_subscript_is_still_an_assignment(word, name):
+    walked = bashwalker.walk(f"A=(x)y {word} printf ok")
+    assert [w.text for w in walked.invocations[0].words] == ["printf", "ok"]
+    assert [a.name for a in walked.assignments] == ["A", name]
 
 
 @pytest.mark.parametrize("command, writes", [
@@ -421,6 +542,8 @@ def test_a_word_split_from_a_prefix_value_is_read_whole_before_it_is_a_prefix():
     ("echo ${X:-'${A:=y}'} \"${X#'${A:=y}'}\" \"$(: ${X:-'${A:=y}'})\"", []),
     # A `$'…'` that can decode to no `$` or backtick expands nothing.
     ("echo \"${X:-$'a\\tb'}\"", []),
+    ("echo \"${X:-$'C:\\\\Temp'}\"", []),  # `\\\\` gives one backslash, before a letter (#106)
+    ("echo \"${X:-$'C:\\\\Temp\\\\new dir'}\"", []),
     # A pattern or replacement word reads quotes afresh, also around a nested default.
     ("echo \"${X/a/'${A:=y}'}\" \"${X/a/${Y:-'${A:=y}'}}\" \"${X:-${Y#'${A:=y}'}}\"", []),
 ])
@@ -534,6 +657,26 @@ def test_writes_the_walker_cannot_name_are_untrusted(command, feature):
     assert feature in bashwalker.walk(command).untrusted, command
 
 
+@pytest.mark.parametrize("body", [
+    "\\\\",  # last: it may escape what follows the string
+    "a\\\\",
+    "\\\\\\\\",
+    "\\\\\\x24(id)",
+    "\\\\\\n",  # a backslash and a newline: a continuation
+    "\\\\\\\"",
+    "\\\\}",
+    "\\x24(id)",
+    "\\\\T\\x24(id)",
+])
+def test_a_decoded_backslash_that_may_escape_what_follows_is_untrusted(body):
+    """#106: only a `\\` before an ordinary character of the same `$'…'` is harmless.
+    When the decoded backslash is the string's last character, it pairs with one written
+    after the string, and a `$(id)` behind that one runs (bash 5.1-5.3)."""
+    walked = bashwalker.walk("echo \"${X:-$'" + body + "'}\"")
+    assert any("single quotes in a double-quoted" in f for f in walked.untrusted)
+    assert bashwalker.walk("echo \"${X:-$'" + body + "'\\$(id)}\"").untrusted
+
+
 def test_a_quoted_bracket_in_a_key_does_not_end_the_name():
     # The subscript node ends the name, so the `:=` after a quoted `]` is found and a
     # quoted `[` hides none. The key is arithmetic on a name, untrusted either way.
@@ -555,6 +698,46 @@ def test_the_unparsed_default_expansion_scan_is_linear(line):
         bashwalker.parse_source(line.encode()), line.encode()
     )
     assert time.perf_counter() - start < 1.0
+
+
+@pytest.mark.parametrize("command", [
+    "echo ${x#$(id)}",
+    "echo ${x#b`id`}",
+    'echo "${x%%b$(id)}"',
+    "echo ${x/b$(id)/c}",
+    "echo ${x^^$(id)}",
+    "echo ${x#<(id)}",
+    "echo ${x#$((X))}",
+    "echo ${x#${y:X}}",
+    "echo ${x/${!y}/b}",
+    "echo ${x#${v@P}}",
+    "echo ${y:-$[X]}",
+    "echo ${y:-`id`}",
+    'echo "${y:+`id`}"',
+    "[[ a =~ ${x:X} ]]",
+    "[[ a =~ ^(${!x})$ ]]",
+    "[[ a =~ ${#:X} ]]",
+    "[[ a =~ ${v@P} ]]",
+    "[[ a == b$[X]c ]]",
+])
+def test_an_expansion_in_text_the_parser_did_not_read_is_untrusted(command):
+    """#165: the grammar reads a pattern or a regex as text; bash runs what is in it."""
+    assert "expansion in text the parser did not read" in bashwalker.walk(command).untrusted, command
+
+
+@pytest.mark.parametrize("command", [
+    "echo ${x#a*} ${x%%.*} ${x/a/b} ${x##*/}",
+    "echo ${x#$y} ${x#${y}} ${x#${y%/}/} ${x#\"$y\"}",
+    "echo ${x#\\$(id)}",
+    "[[ $x =~ ^${y}$ ]]",
+    "[[ $x =~ ${y:-b}|${z%/}|$y ]]",
+    "[[ $x =~ $(id) ]]",
+    "[[ $x =~ ^\\$\\( ]]",
+    "echo $(id) `id` \"$(id)\" $((1 + 2))",
+    "echo '${x#$(id)}'",
+])
+def test_expansions_the_parser_reads_or_that_run_nothing_stay_trusted(command):
+    assert bashwalker.walk(command).untrusted == (), command
 
 
 def test_rule1_quoted_text_is_trusted():
@@ -767,6 +950,53 @@ def test_rule1_options_that_change_reading_are_untrusted(command):
 
 @pytest.mark.parametrize("command", MODE_TRUSTED)
 def test_rule1_harmless_options_stay_trusted(command):
+    assert bashwalker.walk(command).untrusted == (), command
+
+
+@pytest.mark.parametrize("command", [
+    "! ! git push",
+    "! ! ! git push",
+    "time ! git push",
+    "time -p ! git push",
+    "time -- ! git push",
+    "! time ! git push",
+    "true && ! ! git push",
+    "if ! ! git push; then :; fi",
+    "echo $(! ! git push)",
+    "! ! >/dev/null git push",
+    "! ! A=1 git push",
+    "! ! { git push; }",
+    "! ! if git push; then :; fi",
+    "time if git push; then :; fi",
+    "time while git push; do break; done",
+    "time until git push; do break; done",
+    "time for i in 1; do git push; done",
+    "! ! let X",
+    "time ! exec </x",
+    "time ]]",  # a syntax error in bash
+    "time -p ]] x",
+])
+def test_a_reserved_word_read_as_the_command_is_untrusted(command):
+    """#167: the walk reported `!`, `if`, … as the command, and `git push` as arguments."""
+    reason = "reserved word the parser took for a command name"
+    assert reason in bashwalker.walk(command).untrusted, command
+
+
+@pytest.mark.parametrize("command", [
+    "! git push",
+    "time git push",
+    "time -p git push",
+    "! time git push",
+    "if ! git push; then echo '!'; fi",
+    "echo ! if then",
+    "'!' x",  # quoted: a command name, in bash too
+    "\\if x",
+    "</dev/null ! x",  # after a redirect or an assignment `!` is a command name
+    "A=1 ! x",
+    "command ! x",
+    "in x",
+])
+def test_a_command_that_is_no_reserved_word_stays_trusted(command):
     assert bashwalker.walk(command).untrusted == (), command
 
 
@@ -1061,6 +1291,19 @@ def test_rule3_path_stdin_keeps_its_redirect():
     assert [(r.operator, r.target.text) for r in invocation.redirects] == [("<", "self/fd/4")]
 
 
+@pytest.mark.parametrize("key", ["'a\\\nb'", "'a b'", '"a b"', "'a;b'"])
+@pytest.mark.parametrize("before", ["", "</dev/null "])
+def test_a_named_descriptor_keeps_its_quoted_key(before, key):
+    """#110: bash assigns the descriptor to the key as quoted, backslash-newline or blank
+    included, and passes no argument."""
+    walked = bashwalker.walk(f": {before}{{v[{key}]}}>/dev/null")
+    assert [w.text for w in walked.invocations[0].words] == [":"]
+    redirect = walked.redirects[-1]
+    assert redirect.descriptor == f"{{v[{key}]}}"
+    assert redirect.display == f"{{v[{key}]}}>/dev/null"
+    assert walked.untrusted  # the key is an index the walker cannot prove is a number
+
+
 def test_words_next_to_redirects_are_kept():
     def words(command):
         (invocation,) = bashwalker.walk(command).invocations
@@ -1090,6 +1333,28 @@ def test_words_next_to_redirects_are_kept():
     (invocation,) = bashwalker.walk("PATH=/tmp/evil >/dev/null").invocations
     assert [(a.name, a.role) for a in invocation.assignments] == [("PATH", "standalone")]
     assert [w.text for w in invocation.words] == [""]
+
+
+@pytest.mark.parametrize("command, name, role", [
+    ("export F\\\nOO=bar", "FOO", "declaration"),
+    ("F\\\nOO=bar", "FOO", "standalone"),
+    ("F\\\nOO=bar ls", "FOO", "prefix"),
+    ("F\\\nOO[1]=bar", "FOO", "standalone"),
+    ("for F\\\nOO in a; do :; done", "FOO", "loop"),
+    (": ${F\\\nOO:=bar}", "FOO", "default"),
+])
+def test_a_name_across_a_continuation_is_the_one_bash_assigns(command, name, role):
+    """#129: `Assignment.name` is the identifier, not its spelling."""
+    walked = bashwalker.walk(command)
+    assert [(a.name, a.role) for a in walked.assignments] == [(name, role)]
+    assert "backslash-newline" in walked.untrusted
+
+
+def test_a_code_variable_across_a_continuation_keeps_its_reason():
+    for command in ("PS\\\n4=x", "for PS\\\n4 in x; do :; done"):
+        assert "a variable bash runs as code (PS4, PROMPT_COMMAND, …) is set" in (
+            bashwalker.walk(command).untrusted
+        )
 
 
 def test_prefix_before_words_that_may_expand_to_nothing_is_standalone():
@@ -1310,6 +1575,20 @@ def test_removing_continuations_drops_no_reason(line):
     assert "backslash-newline" in bashwalker.walk(line).untrusted
 
 
+@pytest.mark.parametrize("line, body", [
+    ("cat <<'E'\n\\\nx\nE\n", "\\\nx\n"),
+    ('cat <<"E"\n\\\n\\\nx\nE\n', "\\\n\\\nx\n"),
+    ("cat <<'E' \\\n -n\n\\\nx\nE\n", "\\\nx\n"),  # one on the command line too
+])
+def test_a_continuation_that_starts_a_quoted_heredoc_body_is_kept(line, body):
+    """#131: bash keeps a backslash-newline in a quoted here-doc body (5.3.9 prints it),
+    also as its first line, which the grammar places before the body."""
+    walked = bashwalker.walk(line)
+    assert [r.feed.value for r in walked.redirects] == [body]
+    assert [c.word.text for c in walked.construct_words] == [body]
+    assert "backslash-newline" in walked.untrusted
+
+
 def test_a_trailing_continuation_is_removed_as_bash_c_does():
     walked = bashwalker.walk("printf ok\\\n")
     assert [[w.text for w in i.words] for i in walked.invocations] == [["printf", "ok"]]
@@ -1352,6 +1631,17 @@ def test_a_here_string_word_keeps_the_substitution_it_touches():
     assert [w.text for w in walked.invocations[-1].words] == ["cat"]
     assert [r.target.text for r in walked.redirects] == ["a<(echo b)"]
     assert walked.redirects[0].feed.kind == "unknown"
+
+
+def test_a_line_walked_as_written_gives_the_grammars_split():
+    """#135, proposal 0002 step 1: the continuation in single quotes is text, so nothing
+    is removed and no piece is rejoined. bash's here-string is `alpha`; the walk reports
+    the grammar's `al`, with `pha` as an argument. The line is untrusted, so these facts
+    are best-effort: changing them is allowed, but a deliberate choice."""
+    walked = bashwalker.walk("cat <<<al\\\npha 'a\\\nb'")
+    assert "backslash-newline" in walked.untrusted
+    assert [w.text for w in walked.invocations[0].words] == ["cat", "pha", "a\\\nb"]
+    assert [r.target.text for r in walked.redirects] == ["al"]
 
 
 def test_a_descriptor_name_with_a_lone_surrogate_is_walked():
@@ -1603,6 +1893,33 @@ def test_words_after_a_heredoc_delimiter_with_no_command_are_untrusted():
     assert any("no command to take them" in f for f in found), found
 
 
+@pytest.mark.parametrize("line", [
+    ": # 2\\\n<<E\nx\nE\n",  # the comment keeps its backslash (#103)
+    "echo ok # 0\\\n<<E\nx\nE\n",
+    "cat a\\\n<<EOF\nx\nEOF\n",  # `a` is no descriptor (#105)
+])
+def test_a_heredoc_operator_after_a_continued_line_keeps_its_flag(line):
+    """#103, #105: these lines are walked as written, and bash reads a here-doc with no
+    descriptor in each. The operator's records say so: the text before the line break is
+    not taken for one."""
+    walked = bashwalker.walk(line)
+    assert walked.redirects
+    assert all(r.heredoc_operator and r.descriptor is None for r in walked.redirects)
+    assert "backslash-newline" in walked.untrusted
+
+
+@pytest.mark.parametrize("line, reason", [
+    (": # 2\\\n<<E\nx\nE\n", "backslash-newline"),  # #103
+    ("cat a\\\n<<EOF\nx\nEOF\n", "backslash-newline"),  # #105
+    ("echo @\\\n(foo)", "backslash-newline"),  # #108
+    (": </dev/null {v['a\\\nb']}>/dev/null", "arithmetic"),  # #110: a quoted pair, text
+    ('export"" A=1', "arithmetic"),  # #115: no continuation
+])
+def test_the_follow_ups_of_line_continuations_stay_untrusted(line, reason):
+    """#134: the lines proposal 0002 lists. Their facts are best-effort."""
+    assert any(reason in f for f in bashwalker.walk(line).untrusted)
+
+
 def test_heredoc_body_after_a_comment_ending_in_a_backslash():
     # bash 5.3 feeds `\n`: a backslash in a comment escapes nothing, so the line ends at the
     # newline after it. The tree is untrusted for the backslash-newline either way.
@@ -1749,6 +2066,25 @@ def test_redirect_substitutions_read_the_earlier_redirects():
     assert stdin_of('>"$(bash)" cat')["bash"] == ("terminal", None)  # nothing before it
 
 
+@pytest.mark.parametrize("line, body", [
+    ("cat <<\\\nE\nx\nE\n", "x\n"),  # the delimiter is `E`
+    ("cat <<E\\\nF\nx\nEF\n", "x\n"),  # `EF`
+    ("cat <<E\nx\nE\\\n\nE\n", "x\n"),  # the joined line `E` ends the body; `E` then runs
+])
+def test_a_continuation_in_a_heredoc_delimiter_is_untrusted(line, body):
+    """#137: bash removes a continuation in a here-doc's delimiter word and in an unquoted
+    here-doc's delimiter line. The walker walks these lines as written, untrusted."""
+    walked = bashwalker.walk(line)
+    assert "backslash-newline" in walked.untrusted
+    assert all(i.stdin.kind == "unknown" for i in walked.invocations)
+    if shutil.which("bash"):
+        ran = subprocess.run(
+            ["bash", "--norc", "--noprofile", "-c", line], stdin=subprocess.DEVNULL,
+            env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=10,
+        )
+        assert ran.stdout == body
+
+
 def test_literal_stdin_read_by_a_later_redirect_is_unknown():
     # bash 5.3: the substitution reads `#` before bash reads the rest.
     command = "bash <<<'#echo X >&2' >\"$(read -r -N 1 s; printf /dev/null)\""
@@ -1819,6 +2155,40 @@ def test_quoted_substitutions_in_arithmetic_are_untrusted():
         "for (( i='$(touch m)0'; 0; )); do :; done",
     ):
         assert bashwalker.walk(command).untrusted, command
+
+
+@pytest.mark.parametrize("command", [
+    "x=; read -p $x -p 'a[X]'",
+    "x=; read -d $x -d 'a[X]'",
+    "read -p ${x:-} -p 'a[X]'",
+    "read -p $(true) -p 'a[X]'",
+    "read -p `true` -p 'a[X]'",
+    "set --; read -p \"$@\" -p 'a[X]'",
+    "set --; read -p \"$x$@\" -p 'a[X]'",
+    "read -p \"${a[@]}\" -p 'a[X]'",
+    "shopt -s nullglob; read -p zz* -p 'a[X]'",
+    "command read -p $x -p OPTIND",
+    "mapfile -d $x -d OPTIND",
+    "read -t $T y",  # safe, but `$T` may give no word
+])
+def test_an_argument_that_may_move_a_destination_is_arithmetic(command):
+    """#168: the element after it may be the name `read` writes, whose index bash evaluates."""
+    assert "arithmetic on a value the walker cannot prove is a number" in (
+        bashwalker.walk(command).untrusted
+    ), command
+
+
+@pytest.mark.parametrize("command", [
+    'read -p "$p" y',
+    'read -t "$T" -r y',
+    'read -p "${p:-Name}: " y',
+    'mapfile -t -d "$x" lines',
+    'getopts ab opt "$@"',
+    "printf '%s\\n' $x",
+    "printf -v line %s $x",
+])
+def test_an_argument_that_is_one_word_moves_nothing(command):
+    assert bashwalker.walk(command).untrusted == (), command
 
 
 # #6: with the payload a[$(>pw)0] in X, x, i and y and as $1 (and p=X), bash 5.3 runs the
@@ -1997,10 +2367,38 @@ ARITHMETIC_SINKS = [
 ]
 
 
+@pytest.mark.parametrize("command", [
+    "sleep 0 & wait -n -p OPTIND",
+    "wait -pRANDOM",
+    "command wait -fn -p MAILCHECK",
+])
+def test_wait_writes_no_integer_variable(command):
+    """#16: `wait -p` unsets the variable, integer attribute included, before it writes."""
+    assert bashwalker.walk(command).untrusted == (), command
+
+
+@pytest.mark.parametrize("command", [
+    "wait -p 'a[X]'",
+    "wait -p 'OPTIND[X]'",
+    'wait -p "$v"',
+    "read OPTIND",
+    "printf -v OPTIND %s x",
+    "declare -i x; sleep 0 & wait -n -p x",  # for the `declare -i`
+])
+def test_wait_p_leaves_the_other_arithmetic_checks_on(command):
+    assert "arithmetic on a value the walker cannot prove is a number" in (
+        bashwalker.walk(command).untrusted
+    ), command
+
+
 # Safe in bash, flagged anyway: no variable is proven a number, not even one set earlier in
 # the line, because any command in between may change it (a function from the session,
 # `eval`, `cd`, `unset`); associative keys count as arithmetic too (fail closed).
 ARITHMETIC_UNPROVEN = [
+    # Blanks before the first command, which the root node does not cover (#185).
+    "  : {a[X]}</dev/null",
+    "\n: {a[X]}>/dev/null",
+    "\t\n  { :; } {a[X]}>/dev/null",
     # Ultra-strict (#12): any name or `$` in arithmetic, bash's numeric variables too.
     "echo $((RANDOM % 6)) $((SECONDS + LINENO)) $(($# + $?))",
     "echo $(( 2 * ${#y} ))",
@@ -2056,6 +2454,26 @@ def test_arithmetic_on_literal_numbers_is_trusted():
         assert not any("arithmetic" in f for f in walked.untrusted), (command, walked.untrusted)
 
 
+@pytest.mark.parametrize("command, writes", [
+    # Quote removal leaves `export`, and bash 5.3.9 exports A.
+    ('export"" A=1', ["A"]),
+    ("export'' A=1 B=2", ["A", "B"]),
+    ('export\\\n"" A=1', ["A"]),
+    # `$x` may be empty: the assignment is kept as the worst case.
+    ("export$x A=1", ["A"]),
+    # Another command, which assigns nothing (bash: "exportfoo: command not found").
+    ('export"foo" A=1', []),
+    ("export\\\nfoo A=1", []),
+    ('export"A=1"', []),
+    ('declare"" -p A=1', []),  # still `declare -p`, which displays
+])
+def test_a_suffix_that_leaves_the_declaration_keyword_keeps_its_records(command, writes):
+    """#115: the joined word's meaning decides, not its length."""
+    walked = bashwalker.walk(command)
+    assert [a.name for a in walked.assignments] == writes
+    assert [a.name for a in walked.invocations[0].assignments] == writes
+
+
 def test_declarations_behind_command_and_builtin():
     # bash 5.3 performs these assignments; the grammar parses them as plain commands.
     for command, name in (
@@ -2104,6 +2522,23 @@ def test_declaration_operands():
 def only_redirect(command: str) -> bashwalker.Redirect:
     (record,) = bashwalker.walk(command).redirects
     return record
+
+
+@pytest.mark.parametrize("command, descriptor, display", [
+    (": 2\\\n>/dev/null", "2", "2\\\n>/dev/null"),
+    (": 1\\\n2\\\n>/dev/null", "12", "1\\\n2\\\n>/dev/null"),
+    (": </dev/null 2\\\n>/x", "2", "2\\\n>/x"),
+    ("cat 0\\\n<<<x", "0", "0\\\n<<<x"),
+    ("cat {v}\\\n>/x", "{v}", "{v}\\\n>/x"),
+    (": 2>/dev/null", "2", "2>/dev/null"),
+    ("cat 0<<<x", "0", "0<<<x"),  # the display left the descriptor out
+    ("cat 3<<E\nx\nE\n", "3", "3<<E"),
+])
+def test_a_redirect_displays_as_written_from_its_descriptor(command, descriptor, display):
+    """#130: the display is one span, so a continuation at the boundary of descriptor and
+    operator is in it."""
+    redirect = bashwalker.walk(command).redirects[-1]
+    assert (redirect.descriptor, redirect.display) == (descriptor, display)
 
 
 def test_redirect_facts():
@@ -2206,6 +2641,77 @@ def test_rule5_work_and_depth_budgets():
         bashwalker.walk(deep)
     with pytest.raises(bashwalker.ParseRefused, match="work budget"):
         bashwalker.walk(chain)
+
+
+NESTED = {
+    "$(": ")", '"$(': ')"', "echo $(": ")", "cat <(": ")", "${a[": "]}", '"${a:-': '}"',
+    "$(( ": " ))", "[ $(": ") ]", "export a=$(": ")", "$(\\\n": ")", "a && ": "", "{ ": "; }",
+}
+
+
+@pytest.mark.parametrize("opening, closing", NESTED.items(), ids=list(NESTED))
+def test_rule5_deep_nesting_is_refused_before_any_scan(monkeypatch, opening, closing):
+    """#173: the scans run outside the work budget and took time that grew with the square
+    of the nesting. The depth limit refuses the line before they start."""
+    n = 8100 // len(opening + closing)
+    inner = "" if opening[-1] in "(\n" else "a"
+    scanned = []
+    real = core.untrusted_features
+    monkeypatch.setattr(
+        core, "untrusted_features", lambda *a: scanned.append(1) or real(*a)
+    )
+    start = time.perf_counter()
+    with pytest.raises(bashwalker.ParseRefused, match="nesting too deep"):
+        bashwalker.walk(opening * n + inner + closing * n)
+    assert time.perf_counter() - start < 1.0
+    assert not scanned
+
+
+def test_rule5_the_early_depth_check_refuses_nothing_the_walk_accepts(monkeypatch):
+    """The depth of the tree is at most the depth the walk reaches (a here-doc is visited
+    one level deeper), so without the early check the walk refuses the same lines."""
+    limits = [bashwalker.Limits(max_depth=d) for d in (3, 6)]
+
+    def outcomes():
+        for command in corpus():
+            for limit in limits:
+                try:
+                    bashwalker.walk(command, limit)
+                    yield True
+                except bashwalker.ParseRefused:
+                    yield False
+
+    early = list(outcomes())
+    monkeypatch.setattr(core, "_refuse_deep", lambda tree, max_depth: None)
+    assert early == list(outcomes())
+
+
+def test_rule5_the_depth_limit_holds_for_the_line_as_written():
+    """`a\\<newline>b=1` nests deeper as written than as `ab=1`. Both trees are scanned, so
+    the limit holds for both."""
+    limit = bashwalker.Limits(max_depth=2)
+    assert bashwalker.walk("ab=1", limit).assignments
+    with pytest.raises(bashwalker.ParseRefused, match="nesting too deep"):
+        bashwalker.walk("a\\\nb=1", limit)
+
+
+def test_rule5_repeated_brackets_are_linear():
+    """#173: the scan looked for a substitution from every `[`."""
+    line = 'echo "' + "[" * 60000 + '"'
+    limits = bashwalker.Limits(max_input_bytes=1 << 20, max_work=1 << 20)
+    tree = core.parse_source(line.encode())
+    start = time.perf_counter()
+    core.untrusted_features(tree, line.encode())
+    assert time.perf_counter() - start < 3.0
+
+
+def test_rule5_repeated_time_is_linear():
+    """`time time … a`: each reserved `time` compared all the words before it (#173)."""
+    limits = bashwalker.Limits(max_input_bytes=1 << 20, max_work=1 << 20)
+    start = time.perf_counter()
+    walked = bashwalker.walk("time " * 12000 + "a", limits)
+    assert time.perf_counter() - start < 5.0
+    assert core.command_head(walked.invocations[0]).text == "a"
 
 
 def test_rule5_limits_are_the_callers():
@@ -2438,6 +2944,40 @@ def test_redirect_operands_leave_out_descriptors(command, words):
     assert walked.untrusted == (), (command, walked.untrusted)
     (invocation,) = walked.invocations
     assert [w.text for w in invocation.words] == words
+
+
+@pytest.mark.parametrize("command", [
+    "0<<<w B=2 ls",  # bash 5.1-5.3 run `ls`
+    "0<<<w B=2",
+    "0<<<w B+=2 ls",
+    "0<<<w B[1]=2 ls",
+    "0<<<w B['k]']=2 ls",
+    '0<<<w B=x"y z" ls',
+    "0<<<w Bé=1 ls",
+    ">f 0<<<w B=2 ls",
+    "A=1 0<<<w B=2 ls",
+    "ls | 0<<<w B=2 ls",
+])
+def test_an_assignment_after_a_descriptor_read_as_the_command_is_untrusted(command):
+    """#160: the grammar takes the `0` of `0<<<w` for the command name and files `B=2` as an
+    argument; the walk reported `B=2` as the command, in a trusted tree."""
+    reason = "assignment after a descriptor the parser took for the command"
+    assert reason in bashwalker.walk(command).untrusted, command
+
+
+@pytest.mark.parametrize("command, words", [
+    ("0<<<w cat", ["cat"]),
+    ("0<<<w ls B=2", ["ls", "B=2"]),
+    ("0<<<w export B=2", ["export", "B=2"]),
+    ('0<<<w "B=2" ls', ["B=2", "ls"]),  # quoted: the command, in bash too
+    ("<<<w B=2 ls", ["ls"]),
+    ("1<<<w B=2 ls", ["ls"]),  # the grammar reads these descriptors
+    ("3<<<w B=2 ls", ["ls"]),
+])
+def test_a_command_after_a_here_string_descriptor_stays_trusted(command, words):
+    walked = bashwalker.walk(command)
+    assert not walked.untrusted, (command, walked.untrusted)
+    assert [w.text for w in walked.invocations[0].words] == words
 
 
 def test_a_long_numeric_descriptor_is_read_without_converting_it():

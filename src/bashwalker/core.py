@@ -2449,7 +2449,7 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
         if named_taken:
             # The tree's command name is not the command bash runs. The words below are
             # recovered as well as they can be, but every check that reads the command
-            # from the tree looks at the wrong word, so nothing here is proven (#114).
+            # from the tree looks at the wrong word, so nothing here is proven (#114, #159).
             walker.note_untrusted("command name the parser took from the word before it")
             # Assignment words before the next word are prefixes too (`A=x\<nl>y B=1 ls`);
             # the first other word is the command. A shell word may be several nodes

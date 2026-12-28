@@ -413,6 +413,23 @@ def test_a_command_filed_under_a_redirect_after_a_split_prefix_is_found(command,
 
 
 @pytest.mark.parametrize("command", [
+    "A=(x)y let X",  # with X='a[$(id)]' bash runs id
+    "A=(x)y B=1 let X",
+    "A=(x)y > /dev/null let X",
+    'A=(x)"y" let X',
+    "A=a<(id) let X",
+    'A=(x)y read "$v"',
+    'A=(x)y test -v "$n"',
+    "A=(x)y export OPTIND=$X",
+    "A=(x)y coproc ls",
+])
+def test_no_command_after_a_split_prefix_is_trusted(command):
+    """#159: the checks for arithmetic and coproc read the command from the tree, which names
+    the value's `y`, so each of these lines was trusted."""
+    assert NAME_TAKEN in bashwalker.walk(command).untrusted, command
+
+
+@pytest.mark.parametrize("command", [
     "A=(x) > /dev/null printf ok", "A=1 > /dev/null printf ok", "cat <<<a<(echo b)",
     "declare A[1]=(x)y",
 ])

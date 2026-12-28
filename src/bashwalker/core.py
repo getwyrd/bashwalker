@@ -2988,16 +2988,16 @@ def _descriptor(walker: Walker, node) -> str | None:
     return token[1]
 
 
-def _written_descriptor(walker: Walker, node, descriptor: str | None) -> str:
-    """The descriptor of a redirect as written, for its display: its node, or the token
-    just before the redirect (`_descriptor`), with any removed continuation put back."""
+def _display_start(node, descriptor: str | None, operator_start: int) -> int:
+    """Where a redirect's display starts: at its descriptor, its node or the token just
+    before the redirect (`_descriptor`), else at its operator. The display is one span from
+    there, so a continuation between descriptor and operator shows as written (#130)."""
     if descriptor is None:
-        return ""
+        return operator_start
     child = node.child_by_field_name("descriptor")
     if child is not None:
-        return walker.text(child)
-    width = len(descriptor.encode("utf-8", "surrogatepass"))
-    return walker.span(node.start_byte - width, node.start_byte)
+        return child.start_byte
+    return node.start_byte - len(descriptor.encode("utf-8", "surrogatepass"))
 
 
 def _operator(node) -> str:
@@ -3110,7 +3110,7 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
         readable=readable,
         output=_is_output(descriptor, operator, "file_redirect"),
         feed=None,
-        display=_written_descriptor(walker, node, descriptor) + walker.span(op_start, display_end),
+        display=walker.span(_display_start(node, descriptor, op_start), display_end),
         heredoc_operator=walker.in_heredoc_run(op_start),
         start=walker.position(node.start_byte),
         relative=readable and _is_relative_target(operator, target),
@@ -3185,6 +3185,7 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
         walker.layer.construct_words.append(ConstructWord(role="heredoc_body", word=word))
     if nested_substitutions:
         feed = UNKNOWN
+    op_node = next((c for c in node.children if c.type == operator), node)
     record = Redirect(
         kind="heredoc_redirect",
         descriptor=descriptor,
@@ -3193,8 +3194,7 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
         readable=True,
         output=False,
         feed=feed,
-        display=_written_descriptor(walker, node, descriptor)
-        + operator
+        display=walker.span(_display_start(node, descriptor, op_node.start_byte), op_node.end_byte)
         + (walker.text(delimiter) if delimiter else ""),
         heredoc_operator=True,
         start=walker.position(node.start_byte),
@@ -3230,7 +3230,9 @@ def _herestring_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Red
         readable=word is not None,
         output=False,
         feed=feed,
-        display=walker.span(node.start_byte, max(end, node.end_byte)),
+        display=walker.span(
+            _display_start(node, descriptor, node.start_byte), max(end, node.end_byte)
+        ),
         heredoc_operator=False,
         start=walker.position(node.start_byte),
     )

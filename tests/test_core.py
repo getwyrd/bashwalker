@@ -2297,6 +2297,23 @@ def only_redirect(command: str) -> bashwalker.Redirect:
     return record
 
 
+@pytest.mark.parametrize("command, descriptor, display", [
+    (": 2\\\n>/dev/null", "2", "2\\\n>/dev/null"),
+    (": 1\\\n2\\\n>/dev/null", "12", "1\\\n2\\\n>/dev/null"),
+    (": </dev/null 2\\\n>/x", "2", "2\\\n>/x"),
+    ("cat 0\\\n<<<x", "0", "0\\\n<<<x"),
+    ("cat {v}\\\n>/x", "{v}", "{v}\\\n>/x"),
+    (": 2>/dev/null", "2", "2>/dev/null"),
+    ("cat 0<<<x", "0", "0<<<x"),  # the display left the descriptor out
+    ("cat 3<<E\nx\nE\n", "3", "3<<E"),
+])
+def test_a_redirect_displays_as_written_from_its_descriptor(command, descriptor, display):
+    """#130: the display is one span, so a continuation at the boundary of descriptor and
+    operator is in it."""
+    redirect = bashwalker.walk(command).redirects[-1]
+    assert (redirect.descriptor, redirect.display) == (descriptor, display)
+
+
 def test_redirect_facts():
     r = only_redirect("echo x 2>out.txt")
     assert (r.kind, r.descriptor, r.operator, r.target.text) == ("file_redirect", "2", ">", "out.txt")

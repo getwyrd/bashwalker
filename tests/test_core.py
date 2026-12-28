@@ -1975,6 +1975,25 @@ def test_redirect_substitutions_read_the_earlier_redirects():
     assert stdin_of('>"$(bash)" cat')["bash"] == ("terminal", None)  # nothing before it
 
 
+@pytest.mark.parametrize("line, body", [
+    ("cat <<\\\nE\nx\nE\n", "x\n"),  # the delimiter is `E`
+    ("cat <<E\\\nF\nx\nEF\n", "x\n"),  # `EF`
+    ("cat <<E\nx\nE\\\n\nE\n", "x\n"),  # the joined line `E` ends the body; `E` then runs
+])
+def test_a_continuation_in_a_heredoc_delimiter_is_untrusted(line, body):
+    """#137: bash removes a continuation in a here-doc's delimiter word and in an unquoted
+    here-doc's delimiter line. The walker walks these lines as written, untrusted."""
+    walked = bashwalker.walk(line)
+    assert "backslash-newline" in walked.untrusted
+    assert all(i.stdin.kind == "unknown" for i in walked.invocations)
+    if shutil.which("bash"):
+        ran = subprocess.run(
+            ["bash", "--norc", "--noprofile", "-c", line], stdin=subprocess.DEVNULL,
+            env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=10,
+        )
+        assert ran.stdout == body
+
+
 def test_literal_stdin_read_by_a_later_redirect_is_unknown():
     # bash 5.3: the substitution reads `#` before bash reads the rest.
     command = "bash <<<'#echo X >&2' >\"$(read -r -N 1 s; printf /dev/null)\""

@@ -48,7 +48,10 @@ The reasons come from two places:
   continuation runs through is read (`1\<newline>2>x` is descriptor 12); a prefix value,
   a here-string's word or a declaration keyword is one word with what follows it
   (`export\<newline>foo` runs `exportfoo`). Where the first tree cannot show what bash
-  keeps, the line is walked as written, with best-effort facts. Pieces that only touch
+  keeps, the line is walked as written, with best-effort facts. So is a line with a
+  continuation in a here-doc's delimiter, which bash removes: `<<\<newline>E` and
+  `<<E\<newline>F` have the delimiters `E` and `EF`, and in an unquoted here-doc a line
+  `E\<newline>` joined to an empty one ends the body (#137). Pieces that only touch
   (`A=(x)y`, which the grammar splits) are still joined after the parse.
 - `walk()` adds the reasons that need the whole walk: arithmetic (below), a variable bash
   runs as code (`PS4`, `PROMPT_COMMAND`, …), an option that changes how bash reads the

@@ -83,7 +83,8 @@ expression in many places, and a subscript in that value runs its command substi
 `$((X))` with `X='a[$(id)]'` runs `id`. Since #12, arithmetic is trusted only when it is
 literal numbers. Any of these makes the tree untrusted:
 - a name, `$` or backtick in an arithmetic context or an array index;
-- a `-i` declaration or a write to one of bash's integer variables;
+- a `-i` declaration or a write to one of bash's integer variables (but not `wait -p`,
+  which unsets the variable first, #16);
 - a value bash may reparse as a compound assignment;
 - an indirect `${!name}`, or a `coproc`.
 

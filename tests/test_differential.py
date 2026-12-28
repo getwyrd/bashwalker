@@ -307,6 +307,23 @@ def test_bash_xtracefd_closes_a_terminal_stdin_and_is_untrusted():
     assert bashwalker.walk(line).untrusted, line
 
 
+@pytest.mark.parametrize("name", ["OPTIND", "MAILCHECK", "RANDOM", "SECONDS"])
+def test_wait_p_removes_the_integer_attribute(tmp_path, name):
+    """#16: `wait -p` unsets the variable before it writes, so a later write to it is text:
+    with the attribute, bash would evaluate the value and run the substitution in it."""
+    text = f"sleep 0 & wait -n -p {name}"
+    assert not bashwalker.walk(text).untrusted, text
+    script = f"{text}; {name}=$X; builtin echo \"${name}\""
+    import subprocess
+
+    ran = subprocess.run(
+        [oracle._tool("bash"), "--norc", "--noprofile", "-c", script],
+        cwd=tmp_path, env={"PATH": "/usr/bin:/bin", "X": "a[$(echo ran >&2)0]"}, stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, timeout=10,
+    )
+    assert (ran.stdout, ran.stderr) == ("a[$(echo ran >&2)0]\n", ""), ran
+
+
 @pytest.mark.parametrize("name", ["сurl", "aс", "éa", "1a"])
 def test_assignment_to_a_non_identifier_is_a_command_and_untrusted(name):
     # #57: bash runs `NAME=1 echo x` as the command `NAME=1` when NAME is not an

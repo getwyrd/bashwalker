@@ -4439,7 +4439,10 @@ def _unproven_node(node: tree_sitter.Node, source: bytes) -> bool:
             if dynamic:
                 return True  # `read "$1"`: may name an element or an integer variable
             return any(
-                name.split("[", 1)[0] in _BASH_INTEGERS
+                # `wait -p OPTIND` unsets the variable first, which removes its integer
+                # attribute, then stores the process ID as text (#16). An index is still
+                # evaluated (`wait -p 'a[X]'`).
+                (head != "wait" and name.split("[", 1)[0] in _BASH_INTEGERS)
                 or not all(_index_pure(i) for i in _element_indexes(name))
                 for name in names
             )

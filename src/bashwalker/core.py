@@ -2617,6 +2617,13 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
         published = walker.layer.words
         stale: dict[int, Word | None] = {}
         for pieces in operands:
+            if keyword is not None and pieces[0].start_byte == keyword.end_byte:
+                # Joined to the keyword (`export""`): part of the command word, no operand.
+                for piece in pieces:
+                    if piece.id in slice_of:
+                        lo, hi = slice_of[piece.id]
+                        rebuilt.extend(layer[lo:hi])  # what its substitutions write
+                continue
             whole = len(pieces) == 1 and pieces[0].type == "variable_assignment"
             nested: list[Assignment] = []
             for piece in pieces:
@@ -2701,8 +2708,14 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
             groups[-1][1] = child.end_byte
         else:
             groups.append([child.start_byte, child.end_byte])
-    # With the keyword run on into another word the command is no declaration.
-    not_declaring = keyword is not None and groups[0][1] != keyword.end_byte
+    # With the keyword run on into another word the command is no declaration, unless what
+    # follows adds nothing (`export""`) or may expand to nothing (`export$x`, #115).
+    not_declaring = False
+    if keyword is not None and groups[0][1] != keyword.end_byte:
+        joined_word = make_word(walker.span(*groups[0]))
+        not_declaring = (
+            _reads_as_written(joined_word) and joined_word.text != _node_text(keyword)
+        )
     groups.extend([start, end] for start, end in recovered)
     groups.sort()
     for start, end in groups:

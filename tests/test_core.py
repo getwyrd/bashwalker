@@ -2269,6 +2269,26 @@ def test_arithmetic_on_literal_numbers_is_trusted():
         assert not any("arithmetic" in f for f in walked.untrusted), (command, walked.untrusted)
 
 
+@pytest.mark.parametrize("command, writes", [
+    # Quote removal leaves `export`, and bash 5.3.9 exports A.
+    ('export"" A=1', ["A"]),
+    ("export'' A=1 B=2", ["A", "B"]),
+    ('export\\\n"" A=1', ["A"]),
+    # `$x` may be empty: the assignment is kept as the worst case.
+    ("export$x A=1", ["A"]),
+    # Another command, which assigns nothing (bash: "exportfoo: command not found").
+    ('export"foo" A=1', []),
+    ("export\\\nfoo A=1", []),
+    ('export"A=1"', []),
+    ('declare"" -p A=1', []),  # still `declare -p`, which displays
+])
+def test_a_suffix_that_leaves_the_declaration_keyword_keeps_its_records(command, writes):
+    """#115: the joined word's meaning decides, not its length."""
+    walked = bashwalker.walk(command)
+    assert [a.name for a in walked.assignments] == writes
+    assert [a.name for a in walked.invocations[0].assignments] == writes
+
+
 def test_declarations_behind_command_and_builtin():
     # bash 5.3 performs these assignments; the grammar parses them as plain commands.
     for command, name in (

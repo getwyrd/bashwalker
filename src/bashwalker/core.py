@@ -3336,7 +3336,9 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
     _check_walk(tree, walker)
     # A line continuation outside single quotes (`OPT\<newline>IND=$X`): bash joins the
     # pieces into a name the arithmetic checks would match, so they cannot rule it out.
-    if "backslash-newline" in layer.untrusted or _unproven_arithmetic(tree.root_node):
+    if "backslash-newline" in layer.untrusted or _unproven_arithmetic(
+        tree.root_node, walker.source
+    ):
         walker.note_untrusted("arithmetic on a value the walker cannot prove is a number")
     if any(_holds_substitution_text(a.value) for a in layer.assignments):
         # A quoted value that spells a substitution: bash may evaluate it later, also
@@ -4083,14 +4085,15 @@ def _destinations(head: str, words: list[tuple[str, bool]]) -> tuple[list[str], 
 
 
 
-def _unproven_arithmetic(root: tree_sitter.Node) -> bool:
+def _unproven_arithmetic(root: tree_sitter.Node, source: bytes) -> bool:
+    """``source`` is the text ``root`` was parsed from."""
     for node in _iter_nodes(root):
-        if _unproven_node(node):
+        if _unproven_node(node, source):
             return True
     return False
 
 
-def _unproven_node(node: tree_sitter.Node) -> bool:
+def _unproven_node(node: tree_sitter.Node, source: bytes) -> bool:
     kind = node.type
     if kind == "arithmetic_expansion":
         return not _pure(" ".join(_node_text(c) for c in node.named_children))
@@ -4106,8 +4109,8 @@ def _unproven_node(node: tree_sitter.Node) -> bool:
         # `[ … ]` is the `test` builtin, whose words the grammar parses as an expression:
         # judge them as `test`'s (`[ $OP ]` with OP='-v a[X]').
         inner = _node_text(node)[1:].removesuffix("]")
-        command = parse_source(("test " + inner).encode()).root_node
-        return any(_unproven_node(n) for n in _iter_nodes(command))
+        test = ("test " + inner).encode()
+        return _unproven_arithmetic(parse_source(test).root_node, test)
     if kind == "test_command" and _node_text(node).startswith("[[") and any(
         e in _node_text(node) for e in _WORD_EXPANSIONS
     ) and any(
@@ -4167,7 +4170,7 @@ def _unproven_node(node: tree_sitter.Node) -> bool:
             for text, literal in [(t, lit) for _, t, lit, _ in _name_words(node)]
             + [(t, lit) for t, lit, _ in _words_after_redirect(node)]
         )
-    if kind.endswith("_redirect") and _unproven_descriptor(node):
+    if kind.endswith("_redirect") and _unproven_descriptor(node, source):
         return True  # `: {a[X]}>x`: bash evaluates the element's index
     if kind == "command_substitution" and _node_text(node).startswith("$(("):
         # `$((X))` in an unquoted here-doc body parses as a substitution of a subshell
@@ -4238,17 +4241,19 @@ def _unproven_node(node: tree_sitter.Node) -> bool:
     return False
 
 
-def _unproven_descriptor(redirect: tree_sitter.Node) -> bool:
+def _unproven_descriptor(redirect: tree_sitter.Node, source: bytes) -> bool:
     """Whether the word written right before a redirect operator ends like a named
     descriptor with an index (`{a[X]}>x`, `{a[b[0]]}>x`) that is not literal numbers.
     Read from the source, since the grammar splits or misplaces such words."""
-    root = redirect
-    while root.parent is not None:
-        root = root.parent
-    before = root.text[: redirect.start_byte].decode(errors="replace")
-    token = re.split(r"[\s;&|()<>]", before)[-1]
-    if not token.endswith("]}"):
+    # Not from the root node's text: the root starts after leading blanks, so its text is
+    # not at the offsets of the source.
+    end = redirect.start_byte
+    if not source.endswith(b"]}", 0, end):
         return False
+    start = end  # back to the start of the word only, so many redirects cost no more
+    while start and source[start - 1] not in b" \t\n;&|()<>":
+        start -= 1
+    token = re.split(r"[\s;&|()<>]", source[start:end].decode(errors="replace"))[-1]
     match = re.fullmatch(r"\{[A-Za-z_]\w*\[(.*)\]\}", token, re.S)
     return match is None or not _index_pure(match.group(1))
 

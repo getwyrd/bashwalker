@@ -132,6 +132,7 @@ For the GitHub Actions boundary, see the bullet in §14.2.
 | A grammar misread found by the differential test: two backtick substitutions merged into one (`` a `id` `rm x` ``), a word read across whitespace (`inside [ ]`), a command continued across a line break (`HOME=/dev <<<$x` then a line `if …`), a redirect on an `&&` or `||` list taken for the whole list (`x && bash 0<f`) | Rule 1 flags the first three; the walk gives a list's redirect to its last command, as bash does; `command_head` looks through `time` |
 | A huge or deeply nested line | Rule 5: `Limits` (8 KiB checked before encoding and parsing, a 4096-node work budget, 100 levels), else `ParseRefused`; the walk's assignment list is never reread per command, which the node count would not see: a prefix made `standalone` is swapped in place, and a `declare -p` dropping its records reads only the part of the list it and its substitutions added, never records of earlier commands. That part is read again by each enclosing `declare -p`, so this work is bounded by the line's records times the depth limit (#76). Text the caller walks again (the text of `bash -c '…'` or `eval '…'`) is a new walk with its own limits; `Walk.work` reports the nodes a walk used, so the caller can share one node budget across the outer walk and every nested one by passing what is left as `max_work` (#91, §8.4). That aggregate bound is the caller's to keep: `max_input_bytes` and `max_depth` still apply per walk, and parsing is not charged to the budget, the size cap bounds it |
 | Input echoed through an error | `ParseRefused` messages are fixed text |
+| An expansion in a pattern, a regex or a `${x:-word}` that the grammar keeps as text (`${x#$(id)}`, `` ${x:-`id`} ``, `[[ a =~ ${x:Y} ]]`), so the walk reports neither its command nor its arithmetic | Rule 1: a substitution, arithmetic, or a `${…}` that may evaluate something makes the tree untrusted when no node holds it. The scan does not read quoting inside such text, so a quoted one (`${x#'$(id)'x}`) may be flagged too, which fails closed (#165) |
 
 ## 14.6 Abuse-case tests
 
@@ -163,6 +164,7 @@ inputs that hold control characters in refused lines (`test_refusals_never_quote
 | Wrong redirect facts | redirect facts | `test_redirect_facts` |
 | Slow or deep input | Rule 5 | `test_rule5_inputs_at_the_cap_are_walked`, `test_rule5_over_cap_is_never_parsed`, `test_rule5_work_and_depth_budgets`, `test_rule5_limits_are_the_callers`, `test_rule5_walk_reports_the_work_it_used`, `test_rule5_prefix_reclassification_is_linear` |
 | Input in a refusal | fixed messages | `test_refusals_never_quote_the_input` |
+| An expansion the grammar keeps as text | unread expansions | `test_an_expansion_in_text_the_parser_did_not_read_is_untrusted` |
 
 ## 14.8 Residual and accepted risks
 

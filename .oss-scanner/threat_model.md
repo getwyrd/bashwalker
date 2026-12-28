@@ -110,6 +110,8 @@ PR number from the payload and posts a fixed comment. A change that adds an
   a parameter, then a subscript or `=` / `:=`. It ignores quoting, so it also flags text
   where bash writes nothing (`[[ a =~ '${A:=y}' ]]`, a subscript read in a regex,
   `$${A:=y}`); those fail closed (#119).
+- **A descriptor read as the command name is flagged** when an assignment follows it:
+  `0<<<w B=2 ls` runs `ls`, and the grammar files `B=2` as an argument of `0` (#160).
 - **Quotes bash keeps as text are flagged.** Single quotes in the word of a double-quoted
   `${name:-word}` (`"${X:-'$(id)'}"`), which bash expands inside while the grammar reads
   them as quoting, give a non-empty `Walk.untrusted` (#90).

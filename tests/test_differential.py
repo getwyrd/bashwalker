@@ -295,6 +295,17 @@ def test_assignment_to_a_non_identifier_is_a_command_and_untrusted(name):
     assert any("not a bash identifier" in f for f in bashwalker.walk(line).untrusted), line
 
 
+@pytest.mark.parametrize("text, commands", [
+    ("0<<<w B=2 echo ran", [("echo", "ran")]),
+    ("A=1 0<<<w B=2 echo ran", [("echo", "ran")]),
+    ("0<<<w echo ran", [("echo", "ran")]),
+])
+def test_a_here_string_descriptor_hides_no_command(text, commands):
+    assert oracle.reprint_commands(text) == commands
+    walked = bashwalker.walk(text)
+    assert walked.untrusted or walker_commands(walked) == commands, text
+
+
 def test_generated_lines_agree_with_the_oracles():
     failures = {}
     for text in generated():

@@ -2349,6 +2349,40 @@ def test_redirect_operands_leave_out_descriptors(command, words):
     assert [w.text for w in invocation.words] == words
 
 
+@pytest.mark.parametrize("command", [
+    "0<<<w B=2 ls",  # bash 5.1-5.3 run `ls`
+    "0<<<w B=2",
+    "0<<<w B+=2 ls",
+    "0<<<w B[1]=2 ls",
+    "0<<<w B['k]']=2 ls",
+    '0<<<w B=x"y z" ls',
+    "0<<<w Bé=1 ls",
+    ">f 0<<<w B=2 ls",
+    "A=1 0<<<w B=2 ls",
+    "ls | 0<<<w B=2 ls",
+])
+def test_an_assignment_after_a_descriptor_read_as_the_command_is_untrusted(command):
+    """#160: the grammar takes the `0` of `0<<<w` for the command name and files `B=2` as an
+    argument; the walk reported `B=2` as the command, in a trusted tree."""
+    reason = "assignment after a descriptor the parser took for the command"
+    assert reason in bashwalker.walk(command).untrusted, command
+
+
+@pytest.mark.parametrize("command, words", [
+    ("0<<<w cat", ["cat"]),
+    ("0<<<w ls B=2", ["ls", "B=2"]),
+    ("0<<<w export B=2", ["export", "B=2"]),
+    ('0<<<w "B=2" ls', ["B=2", "ls"]),  # quoted: the command, in bash too
+    ("<<<w B=2 ls", ["ls"]),
+    ("1<<<w B=2 ls", ["ls"]),  # the grammar reads these descriptors
+    ("3<<<w B=2 ls", ["ls"]),
+])
+def test_a_command_after_a_here_string_descriptor_stays_trusted(command, words):
+    walked = bashwalker.walk(command)
+    assert not walked.untrusted, (command, walked.untrusted)
+    assert [w.text for w in walked.invocations[0].words] == words
+
+
 def test_a_long_numeric_descriptor_is_read_without_converting_it():
     # A run of digits longer than Python's int() limit (4,300 digits), within the input
     # cap, gives a walk, not a ValueError (#82). Leading zeros keep the value 1, a

@@ -2489,6 +2489,13 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
                 fd_tokens.add((token[0], r.start_byte))
     fd_words = [w for w in word_nodes if (w.start_byte, w.end_byte) in fd_tokens]
     word_nodes = [w for w in word_nodes if (w.start_byte, w.end_byte) not in fd_tokens]
+    if any(w.type == "command_name" for w in fd_words) and word_nodes:
+        # `0<<<w B=2 ls`: the grammar takes the descriptor for the command name, so an
+        # assignment after it is filed as an argument, and the walk would report it as the
+        # command bash runs (#160). The words are not re-sorted; the tree is not bash's.
+        first = min(word_nodes, key=lambda n: n.start_byte)
+        if _MAY_BE_ASSIGNMENT.match(_node_text(first)):
+            walker.note_untrusted("assignment after a descriptor the parser took for the command")
 
     # With no command word (`PATH=x >/dev/null`) the assignment is not a one-command
     # prefix: bash keeps it in the shell, so it is standalone.
@@ -3466,6 +3473,11 @@ _ASSIGNMENT_WORD = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
 # A word bash reads as an assignment before the command: an identifier, written as it
 # is (no quote or escape in it), then an optional subscript and `=` or `+=`.
 _PREFIX_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=", re.ASCII)
+
+
+# How a word that bash may read as an assignment starts. A subscript is not followed to its
+# end, so a command name such as `a[1]` matches too, which fails closed.
+_MAY_BE_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(?:\[|\+?=)")
 
 
 def _assigns_after_time(words: list[Word], time_reserved: bool) -> bool:

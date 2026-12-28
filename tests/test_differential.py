@@ -278,10 +278,12 @@ def test_a_trusted_line_that_names_a_variable_leaves_it_alone(tmp_path, command,
     "x=; mapfile -d $x -d POSIXLY_CORRECT <<<hello",
     'set --; read -p "$@" -p POSIXLY_CORRECT <<<hello',
     'x=POSIXLY_CORRECT; e=; read -p $e -p "$x" <<<hello',
+    "! ! read POSIXLY_CORRECT <<<hello",
+    "time ! read POSIXLY_CORRECT <<<hello",
 ])
-def test_an_expansion_that_moves_a_destination_is_untrusted(tmp_path, text):
+def test_a_write_the_words_do_not_show_is_untrusted(tmp_path, text):
     """#39: the expansion gives no word, so the option after it is its argument and the
-    name is a destination: bash writes it."""
+    name is a destination; or the grammar takes a reserved word for the command."""
     import subprocess
 
     ran = subprocess.run(

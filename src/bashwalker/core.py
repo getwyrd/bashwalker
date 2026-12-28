@@ -3461,6 +3461,21 @@ _BUILTINS = frozenset(
      "ulimit", "umask", "unalias", "unset", "wait")
 )
 _WRITES_NO_OPERAND = frozenset((":", "[", "cd", "echo", "false", "pwd", "test", "true", "type"))
+# The grammar leaves some reserved words as the command word (`! ! read x`, `time ! read x`).
+_RESERVED_WORDS = frozenset(
+    ("!", "[[", "]]", "{", "}", "case", "coproc", "do", "done", "elif", "else", "esac", "fi",
+     "for", "function", "if", "in", "select", "then", "time", "until", "while")
+)
+_MAY_WRITE = (_BUILTINS - _WRITES_NO_OPERAND) | _RESERVED_WORDS
+
+
+def _runs_a_program(words: list[Word], head: int) -> bool:
+    """Whether the command word at ``head`` surely names a program or a function: not when
+    it or a later word is a builtin that may write or a reserved word, since the command bash runs
+    may then be a later word."""
+    return words[head].text not in _BUILTINS and not any(
+        w.text in _MAY_WRITE for w in words[head:]
+    )
 
 
 def _may_write(layer: Walk, names: re.Pattern) -> bool:
@@ -3481,12 +3496,9 @@ def _expands_for_a_writer(invocation: Invocation) -> bool:
     head = _builtin_head(words, invocation.time_reserved)
     if head is None:
         return any(not w.literal for w in words)
-    command = words[head].text
-    return (
-        command in _BUILTINS
-        and command not in _WRITES_NO_OPERAND
-        and any(not w.literal for w in words[head + 1 :])
-    )
+    if words[head].text in _WRITES_NO_OPERAND or _runs_a_program(words, head):
+        return False
+    return any(not w.literal for w in words[head + 1 :])
 
 
 def _invocation_may_write(invocation: Invocation, names: re.Pattern) -> bool:
@@ -3502,7 +3514,7 @@ def _invocation_may_write(invocation: Invocation, names: re.Pattern) -> bool:
     if command in _VARIABLE_WRITERS:
         written, unread = _destinations(command, [(w.text, w.literal) for w in operands])
         return unread or any(names.match(name) for name in written)
-    if command in _BUILTINS:
+    if not _runs_a_program(words, head):
         return True
     # A program, or a function whose own commands are judged where they are. Neither writes
     # a variable of this shell by its name, but `env BASH_ENV=x bash` sets it for a child.

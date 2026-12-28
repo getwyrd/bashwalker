@@ -34,8 +34,6 @@ tags:
   place to add forms.
 - **Precision.** A safe line that comes back untrusted costs callers a confirmation or a
   block. A form can be made proven only with a test that runs it in bash.
-- **Follow-ups:** #16 (`wait -p` on an integer variable is flagged even though bash unsets
-  it first) and #17 (`${#:X}` and `${!:X}` are caught only as syntax errors).
 
 ## Later
 

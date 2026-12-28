@@ -1906,6 +1906,30 @@ ARITHMETIC_SINKS = [
 ]
 
 
+@pytest.mark.parametrize("command", [
+    "sleep 0 & wait -n -p OPTIND",
+    "wait -pRANDOM",
+    "command wait -fn -p MAILCHECK",
+])
+def test_wait_writes_no_integer_variable(command):
+    """#16: `wait -p` unsets the variable, integer attribute included, before it writes."""
+    assert bashwalker.walk(command).untrusted == (), command
+
+
+@pytest.mark.parametrize("command", [
+    "wait -p 'a[X]'",
+    "wait -p 'OPTIND[X]'",
+    'wait -p "$v"',
+    "read OPTIND",
+    "printf -v OPTIND %s x",
+    "declare -i x; sleep 0 & wait -n -p x",  # for the `declare -i`
+])
+def test_wait_p_leaves_the_other_arithmetic_checks_on(command):
+    assert "arithmetic on a value the walker cannot prove is a number" in (
+        bashwalker.walk(command).untrusted
+    ), command
+
+
 # Safe in bash, flagged anyway: no variable is proven a number, not even one set earlier in
 # the line, because any command in between may change it (a function from the session,
 # `eval`, `cd`, `unset`); associative keys count as arithmetic too (fail closed).

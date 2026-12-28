@@ -374,13 +374,50 @@ def test_a_word_split_from_a_prefix_value_is_read_whole_before_it_is_a_prefix():
     assert [w.text for w in walked.invocations[0].words] == ["Aé=1", "printf", "ok"]
     assert [(a.name, a.role) for a in walked.assignments] == [("A", "prefix")]
     assert "assignment to a name that is not a bash identifier" in walked.untrusted
-    # Touching pieces with no continuation still recover, trusted.
+    # Touching pieces with no continuation still recover, but the tree's command name is
+    # the value's `y`, so the tree is untrusted (#114).
     walked = bashwalker.walk("A=(x)y B=1 printf ok")
     assert [w.text for w in walked.invocations[0].words] == ["printf", "ok"]
     assert [(a.name, a.value.text, a.role) for a in walked.assignments] == [
         ("A", "(x)y", "prefix"), ("B", "1", "prefix")
     ]
-    assert not walked.untrusted
+    assert walked.untrusted == (NAME_TAKEN,)
+
+
+NAME_TAKEN = "command name the parser took from the word before it"
+
+
+@pytest.mark.parametrize("command, words, writes", [
+    ("A=(x)y > /dev/null printf ok", ["printf", "ok"], [("A", "prefix")]),
+    ("A=(x)y 2>&1 printf ok", ["printf", "ok"], [("A", "prefix")]),
+    ("A=(x)y >/dev/null </x printf ok", ["printf", "ok"], [("A", "prefix")]),
+    ("A=(x)y <<E printf ok\nb\nE\n", ["printf", "ok"], [("A", "prefix")]),
+    ("A=(x)y > /dev/null B=1 printf ok", ["printf", "ok"], [("A", "prefix"), ("B", "prefix")]),
+    ("A=(x)y B=1 > /dev/null printf ok", ["printf", "ok"], [("A", "prefix"), ("B", "prefix")]),
+    # No command: bash keeps the assignments in the shell.
+    ("A=(x)y > /dev/null", [""], [("A", "standalone")]),
+    ("A=(x)y > /dev/null B=1", [""], [("A", "standalone"), ("B", "standalone")]),
+    # A word that may expand to nothing proves no command, as without the redirect.
+    ("A=(x)y > /dev/null $c", ["$c"], [("A", "standalone")]),
+])
+def test_a_command_filed_under_a_redirect_after_a_split_prefix_is_found(command, words, writes):
+    """#114: the grammar takes the `y` of `A=(x)y` for the command name and files the
+    command under the redirect. The walk gave an empty command word, in a trusted tree,
+    so no check that depends on the command saw it."""
+    walked = bashwalker.walk(command)
+    (invocation,) = walked.invocations
+    assert [w.text for w in invocation.words] == words
+    assert [(a.name, a.role) for a in walked.assignments] == writes
+    assert list(invocation.assignments) == walked.assignments
+    assert NAME_TAKEN in walked.untrusted
+
+
+@pytest.mark.parametrize("command", [
+    "A=(x) > /dev/null printf ok", "A=1 > /dev/null printf ok", "cat <<<a<(echo b)",
+    "declare A[1]=(x)y",
+])
+def test_a_command_name_the_grammar_reads_right_stays_trusted(command):
+    assert not bashwalker.walk(command).untrusted, command
 
 
 @pytest.mark.parametrize("command, writes", [

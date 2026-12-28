@@ -2439,6 +2439,7 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
         if chain:
             tails[owner.id] = chain
             taken.update(n.id for n in chain)
+    named_taken = False
     if taken:
         name_node = node.child_by_field_name("name")
         named_taken = name_node is not None and name_node.id in taken
@@ -2446,6 +2447,10 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
         prefix = [n for n in prefix if n.id not in taken]
         unread.extend(n for owner in tails.values() for n in owner if n.is_named)
         if named_taken:
+            # The tree's command name is not the command bash runs. The words below are
+            # recovered as well as they can be, but every check that reads the command
+            # from the tree looks at the wrong word, so nothing here is proven (#114).
+            walker.note_untrusted("command name the parser took from the word before it")
             # Assignment words before the next word are prefixes too (`A=x\<nl>y B=1 ls`);
             # the first other word is the command. A shell word may be several nodes
             # (`B=z\<nl>p`), so the touching nodes are grouped first, and a group is taken
@@ -2458,14 +2463,7 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
                     walker.source, ordered[j - 1].end_byte, ordered[j].start_byte
                 ):
                     j += 1
-                # Only continuations can lie inside a group: bash removes them first.
-                text = walker.span(ordered[k].start_byte, ordered[j - 1].end_byte)
-                text = text.replace("\\\n", "")
-                if not _PREFIX_ASSIGNMENT.match(text):
-                    if _ASSIGNMENT_WORD.match(text):
-                        # `Aé=1`: bash runs it as the command in the C locale, but a
-                        # single-byte locale may make the name a word (§14, #57).
-                        walker.note_untrusted("assignment to a name that is not a bash identifier")
+                if not _is_late_prefix(walker, ordered[k].start_byte, ordered[j - 1].end_byte):
                     break
                 late_prefix.append((ordered[k].start_byte, ordered[j - 1].end_byte))
                 unread.extend(ordered[k:j])
@@ -2610,6 +2608,22 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
     recovered: list[tuple[int, int]] = []
     for record in records:
         recovered.extend(walker.operands.pop(id(record), ()))
+    if named_taken and not has_name:
+        # They are all the command has (`A=(x)y >/dev/null B=1 printf ok`): assignments
+        # first, then the command word (#114).
+        recovered.sort()
+        while recovered and _is_late_prefix(walker, *recovered[0]):
+            late, _ = _declared(walker.span(*recovered.pop(0)))
+            if late is not None:
+                late = replace(late, role=prefix_role)
+                prefix_at.append(len(walker.layer.assignments))
+                walker.layer.assignments.append(late)
+                assignments.append(late)
+        if recovered:
+            has_name = True
+            for i, at in enumerate(prefix_at):
+                assignments[i] = replace(assignments[i], role="prefix")
+                walker.layer.assignments[at] = assignments[i]
     if kind == "declaration":
         # They are declaration operands like any other (`declare >/dev/null 'x=1'`).
         for start, end in recovered:
@@ -3466,6 +3480,20 @@ _ASSIGNMENT_WORD = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
 # A word bash reads as an assignment before the command: an identifier, written as it
 # is (no quote or escape in it), then an optional subscript and `=` or `+=`.
 _PREFIX_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=", re.ASCII)
+
+
+def _is_late_prefix(walker: Walker, start: int, end: int) -> bool:
+    """Whether the word at ``start``-``end``, which the grammar filed after the command
+    name, is an assignment bash reads before the command. One whose name is no bash
+    identifier (`Aé=1`) is the command in the C locale, but a single-byte locale may make
+    the name a word (§14, #57), so it makes the tree untrusted."""
+    # Only continuations can lie inside the word: bash removes them first.
+    text = walker.span(start, end).replace("\\\n", "")
+    if _PREFIX_ASSIGNMENT.match(text):
+        return True
+    if _ASSIGNMENT_WORD.match(text):
+        walker.note_untrusted("assignment to a name that is not a bash identifier")
+    return False
 
 
 def _assigns_after_time(words: list[Word], time_reserved: bool) -> bool:

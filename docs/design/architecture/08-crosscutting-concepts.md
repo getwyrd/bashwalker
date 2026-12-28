@@ -57,7 +57,9 @@ The reasons come from two places:
   running before another command (`eval`, `source`, a trap, an unreadable command word)
   (ADR-0010), assigned text holding a substitution, words after a redirect with no command
   to take them, and the forms the walker meets while
-  visiting (a declaration or `unset` operand with a subscript, a construct word the
+  visiting (a command after a prefix whose value the grammar splits, which takes the
+  value's `y` for the command name in `A=(x)y ls`, #114; a declaration or `unset` operand
+  with a subscript, a construct word the
   grammar splits where bash does not, such as `a\|b)` or a carriage return, a
   `[[ … ]]` comparison with no word right after its operator, a `[[ … ]]` test bash
   rejects as the walker reads its words (`[[ -a -a -a ]]`, `[[ -q x ]]`, a line break

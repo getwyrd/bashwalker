@@ -101,7 +101,9 @@ PR number from the payload and posts a fixed comment. A change that adds an
 - **Assignments to non-identifiers are flagged.** A `NAME=value` word whose name is not a
   bash identifier (`сurl=1 ls`, `1a=1 ls`), which bash runs as the command word, gives a
   non-empty `Walk.untrusted` (#57). So does such a word after a prefix the grammar split
-  (`A=(x)y Aé=1 printf ok`), which stays the command, not a dropped prefix (#113).
+  (`A=(x)y Aé=1 printf ok`), which stays the command, not a dropped prefix (#113). Any
+  command after such a prefix is flagged: the grammar names the value's `y` as the command,
+  so no check that reads the command from the tree holds (#114).
 - **Variable writes are reported.** The name of a `for` or `select` loop (and `select`'s
   `REPLY`) and the name in any `${name=word}` or `${name:=word}` are in
   `Walk.assignments`, as `variable_assignment` nodes are; a write whose name the walker

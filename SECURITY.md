@@ -22,8 +22,14 @@ where bash keeps it, `PATH=… $(true)` (#28), or where bash runs that word as t
 `сurl=1 ls` (#57); they give no invocation for a `[ … ]` test (#30) and wrong facts for a
 `coproc` (#26). Versions before 0.2.1 can report a word as literal that bash
 expands inside a backtick substitution (#122), and the wrong command for a line where an
-assignment's name is not a bash identifier (#113). Use 0.2.1 or later, and
-read §14.9 for what it still gets wrong.
+assignment's name is not a bash identifier (#113). Versions before
+0.3.0 can hide a command or report the wrong one in a trusted line: after a redirect to a lone
+`$` (#143), after an assignment whose value the grammar splits, `A=(x)y cmd` (#114, #124,
+#159), after a here-string on a descriptor, `0<<<w B=2 cmd` (#160), inside an expansion in a
+pattern, a regex or a default word, `${x#$(cmd)}` (#165), after a repeated `!` or a `time`
+before `!` or a compound command (#167), and in a variable's value that `read` or `mapfile`
+(#168) or a redirect's descriptor after leading blanks (#185) evaluates as an index. Use
+0.3.0 or later.
 
 The threat model (assets, trust boundaries, adversaries and the attacks the project must
 withstand) is maintained with the design documentation: see

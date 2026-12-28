@@ -220,14 +220,24 @@ inputs that hold control characters in refused lines (`test_refusals_never_quote
   releases older than 5.0 will not be supported. Draft proposal 0001
   (#27) designs support for several versions. When it is implemented, the caller's statement
   of which bash runs the line becomes a trusted input, and this section gains an entry for it.
-- **Known misreads, each with an open issue:** `PATH=… $(true)` (#28), first reported
-  as nl-shell#212, gave a `prefix` assignment before 0.2 although bash runs
-  no command and keeps the assignment in the shell; an assignment before command words
-  that are all non-literal is now `standalone` (§14.5). The report's `</dev/stdin` form was
-  fixed earlier. `coproc` (#26), from the same report, gave wrong facts before 0.2; Rule 1 now makes the tree
-  untrusted for any `coproc` where bash reserves the word. A `[ … ]` test gave no
-  invocation before 0.2, so a redefined `[` ran unseen; it is now an invocation of `[` (#30). The two
-  backtick forms of nl-shell#213 are flagged by Rule 1; other forms of the same kind are
-  for the differential oracle to find. An assignment to a name that is not an identifier
-  (`сurl=1 ls`) was reported as a prefix assignment, hiding the command word bash runs,
-  before 0.2 (#57); Rule 1 now makes the tree untrusted for it.
+- **Known misreads in the latest release, 0.2.1.** In a trusted tree, 0.2.1 gives a wrong fact
+  for these lines. All are fixed on `main` and will be in the next release:
+
+  | Issue | Example | What bash does |
+  |---|---|---|
+  | #114 | `A=(x)y > /dev/null printf ok` | Runs `printf`; the walk reports an empty word as the command |
+  | #124 | `A=(x)y B['key]=value'] printf ok` | Runs `B[key]=value]` as the command; the walk reports `printf`, and an assignment to `B` |
+  | #143 | `>$ echo ran` | Runs `echo`; the walk reports `ran` as the command |
+  | #159 | `A=(x)y let X` | Evaluates `X`, which can run a command hidden in its value |
+  | #160 | `0<<<w B=2 ls` | Runs `ls` with `B=2` set; the walk reports `B=2` as the command |
+  | #165 | `echo ${x#$(id)}` with a non-empty `x` | Runs `id`, which the walk does not report |
+  | #167 | `! ! git push` | Runs `git push`; the walk reports `!` as the command |
+  | #168 | `read -p $x -p 'a[X]'` with an empty `x` | Writes `a[X]` and evaluates `X`; the walk takes `a[X]` for a prompt |
+  | #185 | `{a[X]}>f` in a line that starts with a blank | Evaluates `X`; the walk misses the descriptor |
+
+- **Known misreads on `main`:** none.
+
+  Both lists name only misreads that make a trusted tree wrong. A misread is listed here
+  when its issue is filed, and in the table above if the latest release has it too. It
+  leaves this list when its fix merges, and the table with the release that has the fix
+  (CONTRIBUTING.md, "Releasing"). SECURITY.md then says which versions it affects.

@@ -40,8 +40,13 @@ This appends a `Signed-off-by: Your Name <you@example.com>` trailer (using your
 
 A maintainer releases in two steps:
 
-1. A release PR, "chore: release X.Y.Z", that bumps `version` in `pyproject.toml` and the
-   version in the README's Status section, and nothing else.
+1. A release PR, "chore: release X.Y.Z", that does only this:
+   - bumps `version` in `pyproject.toml` and the version in the README's Status section;
+   - brings the known misreads up to date in
+     [architecture §14.9](docs/design/architecture/14-threat-model.md#149-gaps-and-their-disposition):
+     the table names X.Y.Z and keeps only the misreads that X.Y.Z still has;
+   - names the misreads that X.Y.Z fixes in [SECURITY.md](SECURITY.md)'s list of affected
+     versions, and the version to use.
 2. Once it has merged and the `ci` run on `main` has passed: Actions → `release` → Run
    workflow, on `main`. Approve the `publish` job when it waits on the `pypi`
    environment.

@@ -31,7 +31,8 @@ line has these simple commands, or that stdin comes from a here-string, bash agr
 fact can't be proven, it comes back as the worst case: a non-literal word, `unknown` stdin
 or an untrusted tree. A walk that can't be completed raises `ParseRefused` (ADR-0008). The
 threat model (§14) treats a wrong fact that looks proven as the main threat, because a
-caller's policy would let through a command it would have blocked.
+caller's policy would let through a command it would have blocked. The lines known to break
+this promise, in the latest release and on `main`, are listed in §14.9.
 
 ## 1.3 Why it is needed
 

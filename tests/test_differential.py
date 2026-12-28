@@ -322,6 +322,7 @@ CONTINUED = [
     "echo al\\\n'pha' \"x\\\ny\"",
     "for i in al\\\npha; do echo i; done",
     "echo a \\\n b",
+    "printf ok\\\n",  # at the very end of the line
 ]
 
 
@@ -335,6 +336,23 @@ def test_words_across_line_continuations_are_bash_s(text):
     )
     bash = sorted(c for c in oracle.reprint_commands(text) if c[:1] != ("export",))
     assert mine == bash, text
+
+
+def test_a_trailing_line_continuation_is_removed_by_bash_c():
+    """#136: `bash -c` ends the text after a trailing backslash-newline, removes the pair and
+    runs the rest, as the walker reads it (proposal 0002). The reprint above cannot show
+    this: there the line has more text after it."""
+    import subprocess
+
+    text = "printf '<%s>' ok\\\n"
+    ran = subprocess.run(
+        [oracle._tool("bash"), "--norc", "--noprofile", "-c", text],
+        env={"PATH": "/usr/bin:/bin"}, stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, timeout=10,
+    )
+    assert (ran.returncode, ran.stdout) == (0, "<ok>")
+    walked = bashwalker.walk(text)
+    assert [w.text for w in walked.invocations[0].words] == ["printf", "<%s>", "ok"]
 
 
 UNREMOVED_REASON = "backslash-newline the walker could not remove"

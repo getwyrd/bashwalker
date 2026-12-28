@@ -2128,6 +2128,10 @@ ARITHMETIC_SINKS = [
 # the line, because any command in between may change it (a function from the session,
 # `eval`, `cd`, `unset`); associative keys count as arithmetic too (fail closed).
 ARITHMETIC_UNPROVEN = [
+    # Blanks before the first command, which the root node does not cover (#185).
+    "  : {a[X]}</dev/null",
+    "\n: {a[X]}>/dev/null",
+    "\t\n  { :; } {a[X]}>/dev/null",
     # Ultra-strict (#12): any name or `$` in arithmetic, bash's numeric variables too.
     "echo $((RANDOM % 6)) $((SECONDS + LINENO)) $(($# + $?))",
     "echo $(( 2 * ${#y} ))",

@@ -175,7 +175,7 @@ request (draft proposal 0001). Releases older than 5.0 are not supported.
   disagreement that gives a wrong fact without being flagged is in scope.
 - Arithmetic is trusted only when it is literal numbers (#6, #12): any name, `$` or
   backtick in an arithmetic context or array index (compound-assignment keys and `{a[i]}>`
-  descriptors included), any `-i` declaration, any declared value bash may reparse as a
+  descriptors included, also after blanks that start the line, #185), any `-i` declaration, any declared value bash may reparse as a
   compound assignment, any unquoted expansion in a `test`, any write to one
   of bash's integer variables, any declaration or destination name the walker cannot
   read, any indirect `${!name}` and any `coproc` are flagged. Arithmetic run by `eval`, `source` or a

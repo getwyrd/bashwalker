@@ -77,6 +77,8 @@ PR number from the payload and posts a fixed comment. A change that adds an
   feed holds exactly the bytes bash sends (a here-doc body with its leading blank lines
   and indentation, #70). When the walker cannot prove a fact it reports the worst case
   (`Walk.untrusted`, a non-literal word, `unknown` stdin) or raises `ParseRefused`.
+- **A reserved word is no command name.** Where the grammar takes one for the command
+  (`! ! git push`, `time if a; then b; fi`), the tree is untrusted (#167).
 - **The shell's stdin is not closed unseen.** Any write or `unset` of `BASH_XTRACEFD`,
   whose `unset` closes the descriptor it names, makes the tree untrusted.
 - **What a command name runs is not changed unseen.** `hash -p`, `enable` other than a

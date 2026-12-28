@@ -2335,6 +2335,35 @@ ARITHMETIC_UNPROVEN = [
 ]
 
 
+@pytest.mark.parametrize("command", [
+    'echo "${#:X}"',
+    'echo "${!:X}"',
+    "echo ${#:0:X}",
+    "echo ${#: -X}",
+    "echo a${#:X}b",
+    "echo ${y:-${#:X}}",
+    "cat <<E\n${#:X}\nE",
+])
+def test_a_substring_of_a_special_parameter_is_arithmetic(command):
+    """#17: bash evaluates the offset. The grammar has no node for these forms, so the
+    reason must not depend on it reporting a syntax error."""
+    assert "arithmetic on a value the walker cannot prove is a number" in (
+        bashwalker.walk(command).untrusted
+    ), command
+
+
+@pytest.mark.parametrize("command", [
+    "echo ${#:1}",  # a number
+    "echo ${#:-X}",  # a default word, not an offset
+    "echo '${#:X}'",
+    "echo \\${#:X}",
+    "cat <<'E'\n${#:X}\nE",
+    "ls # ${#:X}",
+])
+def test_text_that_is_no_substring_offset_is_not_arithmetic(command):
+    assert not any("arithmetic" in r for r in bashwalker.walk(command).untrusted), command
+
+
 @pytest.mark.parametrize("command", ARITHMETIC_SINKS + ARITHMETIC_UNPROVEN)
 def test_arithmetic_on_unproven_values_is_untrusted(command):
     assert any("arithmetic" in f for f in bashwalker.walk(command).untrusted), command

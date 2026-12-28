@@ -248,6 +248,30 @@ def test_option_changes_are_real_and_untrusted(tmp_path, line, flags, changed, p
     assert bashwalker.walk(line).untrusted, line
 
 
+@pytest.mark.parametrize("name", ["PS4", "POSIXLY_CORRECT", "BASH_XTRACEFD"])
+@pytest.mark.parametrize("command", [
+    "echo @", "echo @=x", ": @", "type @", "cd @", "x=@", "a=(@)", "[ -v @ ]", "test -n @",
+    "printf %s @", "printf -v line %s @", "printf 'x%d%%n' @", "read -p @ line <<<x",
+    "read -d @ line <<<x", "mapfile -d @ line <<<x", "getopts @ line -a", "ls @",
+    "command echo @", "cat <<<@", "export NAME=@",
+])
+def test_a_trusted_line_that_names_a_variable_leaves_it_alone(tmp_path, command, name):
+    """#39: these lines were untrusted for spelling the name. bash writes nothing to it."""
+    text = command.replace("@", name)
+    assert not bashwalker.walk(text).untrusted, text
+    show = f"declare -p {name} 2>&1"
+    script = f"before=$({show}); {text} >/dev/null 2>&1; after=$({show}); " \
+        '[ "$before" = "$after" ] && builtin echo same'
+    import subprocess
+
+    ran = subprocess.run(
+        [oracle._tool("bash"), "--norc", "--noprofile", "-c", script],
+        cwd=tmp_path, env={"PATH": "/usr/bin:/bin"}, stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, timeout=10,
+    )
+    assert ran.stdout == "same\n", (text, ran)
+
+
 def test_bash_xtracefd_closes_a_terminal_stdin_and_is_untrusted():
     # Unsetting BASH_XTRACEFD closes the descriptor it names. On a terminal (read and
     # write) bash accepts 0, so the shell's stdin is closed while the walk would say

@@ -578,6 +578,78 @@ def test_rule1_quoted_text_is_trusted():
         assert bashwalker.walk(command).untrusted == (), command
 
 
+NAMED_VARIABLES = ("PS4", "PROMPT_COMMAND", "BASH_ENV", "POSIXLY_CORRECT", "BASH_XTRACEFD")
+
+
+@pytest.mark.parametrize("name", NAMED_VARIABLES)
+@pytest.mark.parametrize("command", [
+    "echo @; cat",
+    "echo @=x",
+    "x=@; cat",
+    "a=(@)",
+    "grep -r @ src",
+    "git log -S @",
+    "printf '%s\\n' @",
+    "printf -v line %s @",
+    "read -p @ line",
+    "[ -v @ ]",
+    "test -n @ && ls",
+    "cat <<<@",
+    "export NAME=@",
+    "type @",
+])
+def test_a_word_that_only_names_a_variable_writes_nothing(command, name):
+    """#39: only a write to the variable matters, not a word that spells its name."""
+    line = command.replace("@", name)
+    assert bashwalker.walk(line).untrusted == (), line
+
+
+@pytest.mark.parametrize("name", NAMED_VARIABLES)
+@pytest.mark.parametrize("command", [
+    "@=x",
+    "@+=x ls",
+    "time @=x ls",
+    "export @=x",
+    "command export @",
+    "declare @",
+    "readonly @=x",
+    "f() { local @=x; }",
+    "unset @",
+    "unset -v x @",
+    "read @",
+    "read -r x @",
+    "read -a @",
+    "read -ra@",
+    "printf -v @ x",
+    "printf -v@ x",
+    "printf %n @",
+    "printf 'x%-5ln' @",
+    "mapfile @",
+    "readarray -t @",
+    "wait -p @",
+    "wait -fnp @",
+    "getopts ab @",
+    "compgen -V @ -W x",  # bash 5.3
+    "for @ in x; do :; done",
+    ": ${@:=x}",
+    ": {@}>/dev/null",
+    "env @=x bash",
+    "jobs -x read @",
+    "x=@; eval \"read $x\"",
+    "x=@; compgen -V $x -W a",
+    "x=@; trap \"read $x\" EXIT",
+    "f() { \"$@\"; }; f unset @",
+    "x=@; read $x",
+    "x=@; export \"$x=1\"",
+    "x=@; unset $x",
+])
+def test_every_write_to_a_named_variable_is_untrusted(command, name):
+    line = command.replace('"$@"', "\0").replace("@", name).replace("\0", '"$@"')
+    if name in ("PS4", "PROMPT_COMMAND", "BASH_ENV") and line.startswith(": {"):
+        return  # a descriptor number is no code
+    assert bashwalker.walk(line).untrusted, line
+
+
 # Options that change how bash reads or runs the line (GHSA-hc72-48v8-pvg7): only the
 # trusted ones, by direction, keep the tree trusted.
 MODE_UNTRUSTED = [

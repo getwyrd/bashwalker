@@ -3342,8 +3342,8 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
         # A quoted value that spells a substitution: bash may evaluate it later, also
         # once pieces are joined (`x='a['; x+='$(id)]'; : $((x))`).
         walker.note_untrusted("assigned text holding a substitution bash may evaluate")
-    if any(a.name in CODE_VARIABLES for a in layer.assignments) or any(
-        _NAMES_CODE_VARIABLE.match(w.text) for w in layer.words
+    if any(a.name in CODE_VARIABLES for a in layer.assignments) or _may_write(
+        layer, _NAMES_CODE_VARIABLE
     ):
         # bash runs these variables' values as code later (`PS4='$(id)'; set -x; :`),
         # however they are set (`printf -v PS4`, `read PS4`, `declare`); the walker sees
@@ -3351,7 +3351,7 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
         walker.note_untrusted("a variable bash runs as code (PS4, PROMPT_COMMAND, …) is set")
     if (
         any(a.name in MODE_VARIABLES for a in layer.assignments)
-        or any(_NAMES_MODE_VARIABLE.match(w.text) for w in layer.words)
+        or _may_write(layer, _NAMES_MODE_VARIABLE)
         # `{POSIXLY_CORRECT}>/dev/null` assigns the descriptor number to the name.
         or any(
             r.descriptor is not None
@@ -3370,7 +3370,7 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
         walker.note_untrusted("shell code the walker does not see may change how bash reads the line")
     if (
         any(a.name in FD_VARIABLES for a in layer.assignments)
-        or any(_NAMES_FD_VARIABLE.match(w.text) for w in layer.words)
+        or _may_write(layer, _NAMES_FD_VARIABLE)
         or any(
             r.descriptor is not None and _NAMES_FD_VARIABLE.match(r.descriptor.strip("{}"))
             for r in layer.redirects
@@ -3446,6 +3446,51 @@ _NAMES_CODE_VARIABLE = re.compile(
     # Also attached to any options (`printf -vPS4`, `read -aPS4`).
     r"(?:-[A-Za-z]*)?(?:" + "|".join(CODE_VARIABLES) + r")(?:\[.*\])?(?:\+?=.*)?$", re.S
 )
+
+
+# Every builtin of bash 5.1-5.3 (`compgen -b`), and those of them that write no variable
+# their operands name. One that is in neither place is taken for a program, so a bash
+# version that adds a builtin needs a look at this list.
+_BUILTINS = frozenset(
+    (".", ":", "[", "alias", "bg", "bind", "break", "builtin", "caller", "cd", "command",
+     "compgen", "complete", "compopt", "continue", "declare", "dirs", "disown", "echo",
+     "enable", "eval", "exec", "exit", "export", "false", "fc", "fg", "getopts", "hash",
+     "help", "history", "jobs", "kill", "let", "local", "logout", "mapfile", "popd",
+     "printf", "pushd", "pwd", "read", "readarray", "readonly", "return", "set", "shift",
+     "shopt", "source", "suspend", "test", "times", "trap", "true", "type", "typeset",
+     "ulimit", "umask", "unalias", "unset", "wait")
+)
+_WRITES_NO_OPERAND = frozenset((":", "[", "cd", "echo", "false", "pwd", "test", "true", "type"))
+
+
+def _may_write(layer: Walk, names: re.Pattern) -> bool:
+    """Whether a command of the line may write a variable ``names`` matches, given by name
+    (`read PS4`, `declare PS4=x`, `unset PS4`). A word that only spells the name writes
+    nothing (`echo PS4`, `x=PS4`, #39); where the walker cannot tell, any word counts."""
+    if any(_runs_unseen_code(i) for i in layer.invocations):
+        # `x=PS4; eval "read $x"`: the write is in code the walker does not see.
+        return any(names.match(w.text) for w in layer.words)
+    return any(_invocation_may_write(i, names) for i in layer.invocations)
+
+
+def _invocation_may_write(invocation: Invocation, names: re.Pattern) -> bool:
+    words = list(invocation.words)
+    if not any(names.match(w.text) for w in words):
+        return False
+    head = _builtin_head(words, invocation.time_reserved)
+    if head is None or any(names.match(w.text) for w in words[: head + 1]):
+        return True  # `time PS4=x ls`
+    command, operands = words[head].text, words[head + 1 :]
+    if command in _WRITES_NO_OPERAND:
+        return False
+    if command in _VARIABLE_WRITERS:
+        written, unread = _destinations(command, [(w.text, w.literal) for w in operands])
+        return unread or any(names.match(name) for name in written)
+    if command in _BUILTINS:
+        return True
+    # A program, or a function whose own commands are judged where they are. Neither writes
+    # a variable of this shell by its name, but `env BASH_ENV=x bash` sets it for a child.
+    return any(names.match(w.text) and "=" in w.text for w in operands)
 
 
 def _builtin_head(words: list[Word], time_reserved: bool = True) -> int | None:

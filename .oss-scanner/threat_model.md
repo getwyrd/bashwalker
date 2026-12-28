@@ -78,7 +78,8 @@ PR number from the payload and posts a fixed comment. A change that adds an
   and indentation, #70). When the walker cannot prove a fact it reports the worst case
   (`Walk.untrusted`, a non-literal word, `unknown` stdin) or raises `ParseRefused`.
 - **The shell's stdin is not closed unseen.** Any write or `unset` of `BASH_XTRACEFD`,
-  whose `unset` closes the descriptor it names, makes the tree untrusted.
+  whose `unset` closes the descriptor it names, makes the tree untrusted. A word that
+  only spells the name (`echo BASH_XTRACEFD`) is no write (#39).
 - **What a command name runs is not changed unseen.** `hash -p`, `enable` other than a
   listing (only `-a`, `-p`, `-s`, `-n` with no name and no `--`), and writes to
   `BASH_CMDS` or `BASH_ALIASES` make the tree untrusted.

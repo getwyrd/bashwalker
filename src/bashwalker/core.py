@@ -1188,6 +1188,20 @@ def _decoded(node: tree_sitter.Node) -> str:
 _HIDDEN_SUBSCRIPT = re.compile(r"\[.*?(?:\$\(|`|\$\{)", re.S)
 
 
+def _dollar_read_across_blank(node: tree_sitter.Node) -> bool:
+    """Whether the grammar took a lone `$` and the word after a blank for one expansion
+    (`<<<$ echo ran`, `>$ "x" ls`): bash ends the word at the `$`, which is text, so the
+    next word is lost, the command name included (#143). In double quotes the blank ends
+    no word, and the string is one word either way (`"$ a"`)."""
+    if node.type not in ("simple_expansion", "translated_string") or len(node.children) < 2:
+        return False
+    if node.parent is not None and node.parent.type == "string":
+        return False
+    dollar, name = node.children[0], node.children[1]
+    gap = node.text[dollar.end_byte - node.start_byte : name.start_byte - node.start_byte]
+    return bool(gap.replace(b"\\\n", b""))
+
+
 def _joined_across_lines(node: tree_sitter.Node) -> bool:
     """Whether a simple command's parts are separated by an unescaped line break, which
     ends a command in bash (`HOME=/dev <<<$x` then a new line `if …` parses as one
@@ -1344,6 +1358,8 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
             # An unquoted word cannot hold unescaped whitespace: the grammar read two
             # words as one (`inside [ ]` gives the single word "[ ]").
             note("word the parser read across whitespace")
+        if _dollar_read_across_blank(node):
+            note("lone `$` the parser joined to the word after it")
         if node.type in SIMPLE_KINDS and _joined_across_lines(node):
             note("command the parser continued across a line break")
         if _bracket_redirects(node):

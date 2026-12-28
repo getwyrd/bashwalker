@@ -306,6 +306,32 @@ def test_generated_lines_agree_with_the_oracles():
     assert not failures, f"{len(failures)} lines disagree {dict(summary)}:\n{shown}"
 
 
+# A lone `$` before a blank, which the grammar joins to the next word (#143): in a
+# here-string and a file redirect, before the command and after it. Each has the commands
+# bash's reprint must show; the walker reports the same, or an untrusted tree.
+LONE_DOLLAR = [
+    ("<<<$ echo ran", [("echo", "ran")]),
+    ("<<< $ echo ran", [("echo", "ran")]),
+    ("<<<$\techo ran", [("echo", "ran")]),
+    (">$ echo ran", [("echo", "ran")]),
+    ("<$ echo ran", [("echo", "ran")]),
+    ("cat <<<$ echo", [("cat", "echo")]),
+    ("cat >$ echo", [("cat", "echo")]),
+    ("<<<a$ echo ran", [("echo", "ran")]),
+    ('<<<"$" echo ran', [("echo", "ran")]),
+    ("<<<\\$ echo ran", [("echo", "ran")]),
+    ("cat >a$ echo", [("cat", "echo")]),
+]
+
+
+@pytest.mark.parametrize("text, commands", LONE_DOLLAR)
+def test_a_lone_dollar_hides_no_command(text, commands):
+    assert oracle.reprint_commands(text) == commands
+    walked = bashwalker.walk(text)
+    assert walked.untrusted or walker_commands(walked) == commands, text
+    assert check(text) == []
+
+
 # Lines with line continuations, which the walker removes before parsing (#118, proposal
 # 0002). They are untrusted, so the generated-lines test skips them; here each simple
 # command's words, as the walker reads them, must be bash's, one for one. No word here

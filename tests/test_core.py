@@ -291,6 +291,49 @@ def test_rule1_names_each_feature(command):
     assert any(UNTRUSTED[command] in f for f in found), (command, found)
 
 
+LONE_DOLLAR = "lone `$` the parser joined to the word after it"
+
+
+@pytest.mark.parametrize("command", [
+    "<<<$ echo ran",  # bash runs `echo ran`
+    "<<< $ echo ran",
+    "<<<$\techo ran",
+    "<<<$\necho ran",
+    "<<<$\recho ran",  # bash: one word, `$<CR>echo`
+    "<<<$ $ echo ran",
+    "cat <<<$ echo",  # bash passes `echo`
+    ">$ echo ran",
+    "<$ cat x",
+    ">$ $x echo",
+    '>$ "x" echo',  # read as a translated string
+    "echo a >$ 2>x",
+    "echo $(<$ cat)",
+    "for i in $ a; do :; done",  # bash: two words
+    "a=($ b)",
+    "x=$ echo hi",
+])
+def test_rule1_a_lone_dollar_joined_to_the_next_word_is_untrusted(command):
+    """#143: bash ends a word at a `$` before a blank; the grammar reads on to the next
+    word, so the command after a redirect to `$` was missing from a trusted walk."""
+    assert LONE_DOLLAR in bashwalker.walk(command).untrusted, command
+
+
+@pytest.mark.parametrize("command, words", [
+    ("<<<a$ echo ran", ["echo", "ran"]),
+    ('<<<"$" echo ran', ["echo", "ran"]),
+    ("<<<\\$ echo ran", ["echo", "ran"]),
+    (">a$ echo ran", ["echo", "ran"]),
+    ("echo $ x", ["echo", "$", "x"]),
+    ('echo "$ a" b', ["echo", "$ a", "b"]),
+    ('echo "costs $ 5"', ["echo", "costs $ 5"]),
+    ("<<<$x echo ran", ["echo", "ran"]),
+])
+def test_a_dollar_the_grammar_reads_as_bash_does_stays_trusted(command, words):
+    walked = bashwalker.walk(command)
+    assert not walked.untrusted, (command, walked.untrusted)
+    assert [w.text for w in walked.invocations[0].words] == words
+
+
 COPROC = "coproc, whose command runs in a subshell the walker does not model"
 
 

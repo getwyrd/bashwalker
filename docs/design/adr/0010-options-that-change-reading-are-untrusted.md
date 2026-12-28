@@ -32,8 +32,10 @@ The tree is untrusted when the line:
   `set -H` is not), or with an option word the walker can't read;
 - writes `POSIXLY_CORRECT`, `BASH_COMPAT`, `SHELLOPTS`, `BASHOPTS` or `histchars` in any
   way (assignment, loop variable, `${VAR:=…}`, a named descriptor `{VAR}>f`, or naming it to
-  a builtin), with the same
-  checks as for the variables bash runs as code, which now also cover `${PS4:=…}`;
+  a command that may write it), with the same
+  checks as for the variables bash runs as code, which now also cover `${PS4:=…}`. A word
+  that only spells the name (`echo POSIXLY_CORRECT`) is no write, unless the line runs code
+  the walker does not see (#39);
 - runs code the walker does not see (`eval`, `source`, `.`, `fc`, `trap`, `alias`, a code
   option such as `mapfile -C`, `enable -f` or `jobs -x`, or an unreadable command word) when another command may run
   after it: one written after it, or the same command run again by a loop or function.

@@ -175,6 +175,23 @@ def differences(walker: list[tuple], other: list[tuple]) -> list[str]:
     return [f"oracle command {c} not among the walker's {walker}" for c in unmatched]
 
 
+@pytest.mark.parametrize("text", [
+    "x=; read -p $x -p 'a[X]'", "x=; read -d $x -d 'a[X]'", "read -p $(true) -p 'a[X]'",
+    "set --; read -p \"$@\" -p 'a[X]'", "shopt -s nullglob; read -p zz* -p 'a[X]'",
+])
+def test_bash_evaluates_a_name_an_empty_argument_moved(tmp_path, text):
+    """#168: the argument gives no word, so the next option is it and `a[X]` is the name."""
+    import subprocess
+
+    ran = subprocess.run(
+        [oracle._tool("bash"), "--norc", "--noprofile", "-c", text],
+        cwd=tmp_path, env={"PATH": "/usr/bin:/bin", "X": "b[$(echo ran >&2)0]"}, input="line\n",
+        capture_output=True, text=True, timeout=10,
+    )
+    assert "ran" in ran.stderr, (text, ran)
+    assert bashwalker.walk(text).untrusted, text
+
+
 def check(text: str) -> list[str]:
     if text in KNOWN.get("lines", {}):
         return []

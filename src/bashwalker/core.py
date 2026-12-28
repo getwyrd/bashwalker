@@ -4095,6 +4095,11 @@ _PRINTF_COUNT = re.compile(r"%[^a-zA-Z%]*[hlLqjzt]*n")
 _DATA_OPTIONS = {"read": "dinNptu", "printf": "", "wait": "", "mapfile": "dnOsuCc", "readarray": "dnOsuCc", "getopts": ""}
 
 
+# The writers whose options take data: an argument that gives no word, or several, moves
+# the words after it. In the others only words that must be literal come before a name.
+_SHIFTED_BY_AN_ARGUMENT = ("read", "mapfile", "readarray")
+
+
 def _destinations(head: str, words: list[tuple[str, bool]]) -> tuple[list[str], bool]:
     """The variables (or elements, `a[x]`) a `read`/`printf`/`wait`/`mapfile`/`getopts`
     call writes, and whether a destination, or a word that could be an option selecting
@@ -4298,6 +4303,12 @@ def _unproven_node(node: tree_sitter.Node) -> bool:
                         return True  # `test -v "$name"`, `test -v 'a[x]'`
             return False
         if head in _VARIABLE_WRITERS:
+            if head in _SHIFTED_BY_AN_ARGUMENT and any(
+                not literal and _may_split(source) for _, literal, source in operands
+            ):
+                # `read -p $x -p 'a[X]'`: when `$x` is empty the second `-p` is the prompt
+                # and `a[X]` is the name, whose index bash evaluates (#168).
+                return True
             names, dynamic = _destinations(head, rest)
             if dynamic:
                 return True  # `read "$1"`: may name an element or an integer variable

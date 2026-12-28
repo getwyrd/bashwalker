@@ -1867,6 +1867,40 @@ def test_quoted_substitutions_in_arithmetic_are_untrusted():
         assert bashwalker.walk(command).untrusted, command
 
 
+@pytest.mark.parametrize("command", [
+    "x=; read -p $x -p 'a[X]'",
+    "x=; read -d $x -d 'a[X]'",
+    "read -p ${x:-} -p 'a[X]'",
+    "read -p $(true) -p 'a[X]'",
+    "read -p `true` -p 'a[X]'",
+    "set --; read -p \"$@\" -p 'a[X]'",
+    "set --; read -p \"$x$@\" -p 'a[X]'",
+    "read -p \"${a[@]}\" -p 'a[X]'",
+    "shopt -s nullglob; read -p zz* -p 'a[X]'",
+    "command read -p $x -p OPTIND",
+    "mapfile -d $x -d OPTIND",
+    "read -t $T y",  # safe, but `$T` may give no word
+])
+def test_an_argument_that_may_move_a_destination_is_arithmetic(command):
+    """#168: the element after it may be the name `read` writes, whose index bash evaluates."""
+    assert "arithmetic on a value the walker cannot prove is a number" in (
+        bashwalker.walk(command).untrusted
+    ), command
+
+
+@pytest.mark.parametrize("command", [
+    'read -p "$p" y',
+    'read -t "$T" -r y',
+    'read -p "${p:-Name}: " y',
+    'mapfile -t -d "$x" lines',
+    'getopts ab opt "$@"',
+    "printf '%s\\n' $x",
+    "printf -v line %s $x",
+])
+def test_an_argument_that_is_one_word_moves_nothing(command):
+    assert bashwalker.walk(command).untrusted == (), command
+
+
 # #6: with the payload a[$(>pw)0] in X, x, i and y and as $1 (and p=X), bash 5.3 runs the
 # hidden command in each of these.
 ARITHMETIC_SINKS = [

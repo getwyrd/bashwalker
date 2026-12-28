@@ -77,11 +77,16 @@ PR number from the payload and posts a fixed comment. A change that adds an
   feed holds exactly the bytes bash sends (a here-doc body with its leading blank lines
   and indentation, #70). When the walker cannot prove a fact it reports the worst case
   (`Walk.untrusted`, a non-literal word, `unknown` stdin) or raises `ParseRefused`.
+- **A reserved word is no command name.** Where the grammar takes one for the command
+  (`! ! git push`, `time if a; then b; fi`), the tree is untrusted (#167).
 - **The shell's stdin is not closed unseen.** Any write or `unset` of `BASH_XTRACEFD`,
   whose `unset` closes the descriptor it names, makes the tree untrusted.
 - **What a command name runs is not changed unseen.** `hash -p`, `enable` other than a
   listing (only `-a`, `-p`, `-s`, `-n` with no name and no `--`), and writes to
   `BASH_CMDS` or `BASH_ALIASES` make the tree untrusted.
+- **Expansions the parser did not read are flagged.** The grammar keeps a pattern or a
+  regex as text; a substitution, arithmetic or evaluating `${…}` in it makes the tree
+  untrusted (`echo ${x#$(id)}`, #165).
 - **Grammar disagreements are flagged.** A line that tree-sitter-bash reads differently
   from bash gives a non-empty `Walk.untrusted`, never a clean tree.
   That includes the end of a `[[ … ]]` test bash reads elsewhere (`[[ -1 ]]#x`,
@@ -90,6 +95,8 @@ PR number from the payload and posts a fixed comment. A change that adds an
   in one in double quotes):
   bash drops that backslash before it parses the inner command, also inside single
   quotes there, so `` `echo "\$HOME"` `` expands `$HOME` (#122).
+  A lone `$` before a blank, which the grammar joins to the next word, is flagged too:
+  `<<<$ echo ran` runs `echo` (#143).
 - **Redirect words bash reads otherwise are flagged.** A word after a close (`>&-`,
   `<&-`), which has no target (`0>&- y` passes `y`), and a descriptor after an escaped
   metacharacter (`\;0>&-` is the word `;0` and a close of stdout) give a non-empty
@@ -101,7 +108,9 @@ PR number from the payload and posts a fixed comment. A change that adds an
 - **Assignments to non-identifiers are flagged.** A `NAME=value` word whose name is not a
   bash identifier (`сurl=1 ls`, `1a=1 ls`), which bash runs as the command word, gives a
   non-empty `Walk.untrusted` (#57). So does such a word after a prefix the grammar split
-  (`A=(x)y Aé=1 printf ok`), which stays the command, not a dropped prefix (#113).
+  (`A=(x)y Aé=1 printf ok`), which stays the command, not a dropped prefix (#113). Any
+  command after such a prefix is flagged: the grammar names the value's `y` as the command,
+  so no check that reads the command from the tree holds (#114).
 - **Variable writes are reported.** The name of a `for` or `select` loop (and `select`'s
   `REPLY`) and the name in any `${name=word}` or `${name:=word}` are in
   `Walk.assignments`, as `variable_assignment` nodes are; a write whose name the walker
@@ -110,6 +119,8 @@ PR number from the payload and posts a fixed comment. A change that adds an
   a parameter, then a subscript or `=` / `:=`. It ignores quoting, so it also flags text
   where bash writes nothing (`[[ a =~ '${A:=y}' ]]`, a subscript read in a regex,
   `$${A:=y}`); those fail closed (#119).
+- **A descriptor read as the command name is flagged** when an assignment follows it:
+  `0<<<w B=2 ls` runs `ls`, and the grammar files `B=2` as an argument of `0` (#160).
 - **Quotes bash keeps as text are flagged.** Single quotes in the word of a double-quoted
   `${name:-word}` (`"${X:-'$(id)'}"`), which bash expands inside while the grammar reads
   them as quoting, give a non-empty `Walk.untrusted` (#90).
@@ -120,7 +131,8 @@ PR number from the payload and posts a fixed comment. A change that adds an
 - **Coprocesses are flagged.** A `coproc` where bash reserves the word (first in a command,
   or after a reserved `time`) gives a non-empty `Walk.untrusted` (#26).
 - **Bounded work.** Input over the size cap is refused before it is parsed; the walk has a
-  node budget and a depth limit. Updates to the walk's assignment list, which the node
+  node budget and a depth limit, which is checked before any scan of the tree, since the
+  node budget does not count the scans (#173). Updates to the walk's assignment list, which the node
   budget does not count, never reread the records earlier commands put there (a prefix
   made `standalone`, a `declare -p` dropping its records). Nested `declare -p` commands
   each reread their own substitutions' records, so that work is bounded by the records
@@ -166,12 +178,14 @@ request (draft proposal 0001). Releases older than 5.0 are not supported.
   disagreement that gives a wrong fact without being flagged is in scope.
 - Arithmetic is trusted only when it is literal numbers (#6, #12): any name, `$` or
   backtick in an arithmetic context or array index (compound-assignment keys and `{a[i]}>`
-  descriptors included), any `-i` declaration, any declared value bash may reparse as a
+  descriptors included, also after blanks that start the line, #185), any `-i` declaration, any declared value bash may reparse as a
   compound assignment, any unquoted expansion in a `test`, any write to one
-  of bash's integer variables, any declaration or destination name the walker cannot
+  of bash's integer variables (except by `wait -p`, which unsets it first), any declaration or destination name the walker cannot
   read, any indirect `${!name}` and any `coproc` are flagged. Arithmetic run by `eval`, `source` or a
   callback is the caller's (the walker reports those commands, not what they run); a
   hidden command reached through arithmetic in one line otherwise is in scope.
+  An argument of `read` or `mapfile` that may give no word or several is flagged too, since
+  it moves the name they write (`read -p $x -p 'a[X]'`, #168).
 - An assignment before command words that may all expand to nothing (`PATH=… $(true)`,
   #28, first reported as nl-shell#212) is reported `standalone`, since bash then runs no
   command and keeps it in the shell; before 0.2 it was a `prefix`. Only a literal word

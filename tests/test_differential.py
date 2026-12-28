@@ -154,6 +154,23 @@ def compatible(walker: tuple, other: tuple) -> bool:
     return all(w is None or w == o for w, o in zip(walker, other))
 
 
+@pytest.mark.parametrize("text", [
+    "! ! echo ran", "time ! echo ran", "time -p ! echo ran", "! ! { echo ran; }",
+    "time if echo ran; then :; fi", "time for i in 1; do echo ran; done",
+])
+def test_bash_runs_the_command_after_a_reserved_word(tmp_path, text):
+    """#167: the grammar takes the reserved word for the command."""
+    import subprocess
+
+    ran = subprocess.run(
+        [oracle._tool("bash"), "--norc", "--noprofile", "-c", text],
+        cwd=tmp_path, env={"PATH": "/usr/bin:/bin"}, input="",
+        capture_output=True, text=True, timeout=10,
+    )
+    assert ran.stdout == "ran\n", (text, ran)
+    assert bashwalker.walk(text).untrusted, text
+
+
 def differences(walker: list[tuple], other: list[tuple]) -> list[str]:
     if len(walker) < len(other):
         return [f"walker reports {len(walker)} commands, oracle {len(other)}: {other}"]
@@ -173,6 +190,23 @@ def differences(walker: list[tuple], other: list[tuple]) -> list[str]:
 
     unmatched = [other[i] for i in range(len(other)) if not assign(i, set())]
     return [f"oracle command {c} not among the walker's {walker}" for c in unmatched]
+
+
+@pytest.mark.parametrize("text", [
+    "x=; read -p $x -p 'a[X]'", "x=; read -d $x -d 'a[X]'", "read -p $(true) -p 'a[X]'",
+    "set --; read -p \"$@\" -p 'a[X]'", "shopt -s nullglob; read -p zz* -p 'a[X]'",
+])
+def test_bash_evaluates_a_name_an_empty_argument_moved(tmp_path, text):
+    """#168: the argument gives no word, so the next option is it and `a[X]` is the name."""
+    import subprocess
+
+    ran = subprocess.run(
+        [oracle._tool("bash"), "--norc", "--noprofile", "-c", text],
+        cwd=tmp_path, env={"PATH": "/usr/bin:/bin", "X": "b[$(echo ran >&2)0]"}, input="line\n",
+        capture_output=True, text=True, timeout=10,
+    )
+    assert "ran" in ran.stderr, (text, ran)
+    assert bashwalker.walk(text).untrusted, text
 
 
 def check(text: str) -> list[str]:
@@ -273,6 +307,23 @@ def test_bash_xtracefd_closes_a_terminal_stdin_and_is_untrusted():
     assert bashwalker.walk(line).untrusted, line
 
 
+@pytest.mark.parametrize("name", ["OPTIND", "MAILCHECK", "RANDOM", "SECONDS"])
+def test_wait_p_removes_the_integer_attribute(tmp_path, name):
+    """#16: `wait -p` unsets the variable before it writes, so a later write to it is text:
+    with the attribute, bash would evaluate the value and run the substitution in it."""
+    text = f"sleep 0 & wait -n -p {name}"
+    assert not bashwalker.walk(text).untrusted, text
+    script = f"{text}; {name}=$X; builtin echo \"${name}\""
+    import subprocess
+
+    ran = subprocess.run(
+        [oracle._tool("bash"), "--norc", "--noprofile", "-c", script],
+        cwd=tmp_path, env={"PATH": "/usr/bin:/bin", "X": "a[$(echo ran >&2)0]"}, stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, timeout=10,
+    )
+    assert (ran.stdout, ran.stderr) == ("a[$(echo ran >&2)0]\n", ""), ran
+
+
 @pytest.mark.parametrize("name", ["сurl", "aс", "éa", "1a"])
 def test_assignment_to_a_non_identifier_is_a_command_and_untrusted(name):
     # #57: bash runs `NAME=1 echo x` as the command `NAME=1` when NAME is not an
@@ -295,6 +346,17 @@ def test_assignment_to_a_non_identifier_is_a_command_and_untrusted(name):
     assert any("not a bash identifier" in f for f in bashwalker.walk(line).untrusted), line
 
 
+@pytest.mark.parametrize("text, commands", [
+    ("0<<<w B=2 echo ran", [("echo", "ran")]),
+    ("A=1 0<<<w B=2 echo ran", [("echo", "ran")]),
+    ("0<<<w echo ran", [("echo", "ran")]),
+])
+def test_a_here_string_descriptor_hides_no_command(text, commands):
+    assert oracle.reprint_commands(text) == commands
+    walked = bashwalker.walk(text)
+    assert walked.untrusted or walker_commands(walked) == commands, text
+
+
 def test_generated_lines_agree_with_the_oracles():
     failures = {}
     for text in generated():
@@ -304,6 +366,32 @@ def test_generated_lines_agree_with_the_oracles():
     summary = Counter(p.split(":")[0] for ps in failures.values() for p in ps)
     shown = "\n".join(f"{t!r}\n    " + "\n    ".join(ps) for t, ps in list(failures.items())[:15])
     assert not failures, f"{len(failures)} lines disagree {dict(summary)}:\n{shown}"
+
+
+# A lone `$` before a blank, which the grammar joins to the next word (#143): in a
+# here-string and a file redirect, before the command and after it. Each has the commands
+# bash's reprint must show; the walker reports the same, or an untrusted tree.
+LONE_DOLLAR = [
+    ("<<<$ echo ran", [("echo", "ran")]),
+    ("<<< $ echo ran", [("echo", "ran")]),
+    ("<<<$\techo ran", [("echo", "ran")]),
+    (">$ echo ran", [("echo", "ran")]),
+    ("<$ echo ran", [("echo", "ran")]),
+    ("cat <<<$ echo", [("cat", "echo")]),
+    ("cat >$ echo", [("cat", "echo")]),
+    ("<<<a$ echo ran", [("echo", "ran")]),
+    ('<<<"$" echo ran', [("echo", "ran")]),
+    ("<<<\\$ echo ran", [("echo", "ran")]),
+    ("cat >a$ echo", [("cat", "echo")]),
+]
+
+
+@pytest.mark.parametrize("text, commands", LONE_DOLLAR)
+def test_a_lone_dollar_hides_no_command(text, commands):
+    assert oracle.reprint_commands(text) == commands
+    walked = bashwalker.walk(text)
+    assert walked.untrusted or walker_commands(walked) == commands, text
+    assert check(text) == []
 
 
 # Lines with line continuations, which the walker removes before parsing (#118, proposal
@@ -322,6 +410,7 @@ CONTINUED = [
     "echo al\\\n'pha' \"x\\\ny\"",
     "for i in al\\\npha; do echo i; done",
     "echo a \\\n b",
+    "printf ok\\\n",  # at the very end of the line
 ]
 
 
@@ -335,6 +424,23 @@ def test_words_across_line_continuations_are_bash_s(text):
     )
     bash = sorted(c for c in oracle.reprint_commands(text) if c[:1] != ("export",))
     assert mine == bash, text
+
+
+def test_a_trailing_line_continuation_is_removed_by_bash_c():
+    """#136: `bash -c` ends the text after a trailing backslash-newline, removes the pair and
+    runs the rest, as the walker reads it (proposal 0002). The reprint above cannot show
+    this: there the line has more text after it."""
+    import subprocess
+
+    text = "printf '<%s>' ok\\\n"
+    ran = subprocess.run(
+        [oracle._tool("bash"), "--norc", "--noprofile", "-c", text],
+        env={"PATH": "/usr/bin:/bin"}, stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, timeout=10,
+    )
+    assert (ran.returncode, ran.stdout) == (0, "<ok>")
+    walked = bashwalker.walk(text)
+    assert [w.text for w in walked.invocations[0].words] == ["printf", "<%s>", "ok"]
 
 
 UNREMOVED_REASON = "backslash-newline the walker could not remove"

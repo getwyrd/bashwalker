@@ -389,3 +389,16 @@ def test_literal_parts_do_not_prove_the_word_survives(tmp_path):
     assert [p.text for p in bashwalker.word_parts("missing*")] == ["missing", None]
     assert _bash_fields(tmp_path, "missing* end", {}, "shopt -s nullglob; ") == ["end"]
     assert _bash_fields(tmp_path, "missing* end", {}) == ["missing*", "end"]
+
+
+@pytest.mark.parametrize("source, literal", [
+    ("@\\\n(foo)", []),  # with extglob on, bash 5.3.9 gives the file `foo`
+    ("+\\\n\\\n(foo)", []),
+    ("a!\\\n(foo)", ["a"]),
+    ("a@\\\nb", ["a@"]),  # no `(` after it: ordinary text
+])
+def test_a_continued_extglob_operator_is_not_literal(source, literal):
+    """#108: bash joins the operator to its `(` before it reads the pattern."""
+    parts = bashwalker.word_parts(source)
+    assert [p.text for p in parts if p.literal] == literal
+    assert "".join(p.source for p in parts) == source

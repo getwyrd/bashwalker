@@ -4,7 +4,7 @@ name: docs-check
 #   - docs_links.py (taken from nl-shell): every relative link in a tracked Markdown file
 #     points at a tracked file or directory;
 #   - adr_index.py: docs/design/adr/README.md lists every ADR once, with the status in its
-#     frontmatter, and both sides of each supersession agree (ADR-0001, ADR-0004).
+#     frontmatter, and both sides of each supersession agree (ADR-0001, ADR-0011).
 # A required status check on `main` (init-repo.sh sets it). No path filter, so it always
 # reports.
 # `pull_request` only, never `pull_request_target`: this runs PR-supplied code.

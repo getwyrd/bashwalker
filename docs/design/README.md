@@ -16,14 +16,19 @@ reference project for it.
 
 | Class | Location | Nature | Change process |
 |-------|----------|--------|----------------|
-| 1. Specifications | `specs/` | Normative, versioned | Strict; a stable version is never edited, only replaced (ADR-0003) |
+| 1. Specifications | `specs/` | Normative, versioned | Strict; a stable version is never edited, only replaced (ADR-0011) |
 | 2. Architecture overview | `architecture/` | Descriptive, living | Edited continuously; always describes the current system |
 | 3. Decision records (ADRs) | `adr/` | Immutable history | Append-only; superseded, never edited (ADR-0001) |
-| 4. Enhancement proposals | `proposals/` | The change process | Draft → accepted → implemented; accepted records are immutable (ADR-0003) |
+| 4. Enhancement proposals | `proposals/` | The change process | Draft → implemented → accepted; accepted records are immutable (ADR-0011) |
 
 Alongside them, `reviews/` holds dated assessments (go/no-go calls, readiness and
 consistency reviews) that are not one of the four classes. See
 [`reviews/README.md`](reviews/README.md).
+
+**Approval follows implementation** (ADR-0011): an ADR is accepted, a proposal accepted and a
+specification made stable only once what it describes is on `main`. Until then it stays
+`Proposed` or `draft`, and a maintainer's agreement on the tracking issue is what lets the
+work start.
 
 ### 1. Specifications (`specs/`)
 
@@ -43,14 +48,14 @@ design the code is being built to.
 ### 3. Architecture Decision Records (`adr/`)
 
 Short, numbered records of *why* a decision was made, so the same debate is not reopened in
-every issue. An ADR is never edited after acceptance; a later ADR supersedes it (ADR-0004).
+every issue. An ADR is never edited after acceptance; a later ADR supersedes it (ADR-0011).
 Format: a lightweight [Nygard-style](https://cognitect.com/blog/2011/11/15/documenting-architecture-decisions)
 template.
 
 ### 4. Enhancement proposals (`proposals/`)
 
 How larger changes and milestone plans are proposed, modeled on Kubernetes KEPs and Rust
-RFCs. A proposal moves from `draft/` to `accepted/` and carries motivation, design,
+RFCs. A proposal moves from `draft/` to `accepted/` once it is implemented, and carries motivation, design,
 alternatives and graduation criteria. The first one is usually the implementation arc: the
 milestones in build order.
 

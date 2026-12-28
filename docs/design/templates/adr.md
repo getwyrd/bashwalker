@@ -1,8 +1,8 @@
 ---
 created: <DD.MM.YYYY HH:MM>
 type: adr
-# status: Proposed, then Accepted; Superseded (with superseded-by: NNNN) when a later ADR
-# replaces it (ADR-0001, ADR-0004). Keep comments off the status line: the immutability
+# status: Proposed, then Accepted once implemented (ADR-0011); Superseded (with superseded-by: NNNN) when a later ADR
+# replaces it (ADR-0001, ADR-0011). Keep comments off the status line: the immutability
 # check reads the whole value.
 status: Proposed
 tags:

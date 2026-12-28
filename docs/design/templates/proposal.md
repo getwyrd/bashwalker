@@ -1,8 +1,8 @@
 ---
 created: <DD.MM.YYYY HH:MM>
 type: proposal
-# status: draft | accepted | implemented | superseded | withdrawn (ADR-0003). Keep comments
-# off the status line: the immutability check reads the whole value.
+# status: draft | accepted | superseded | withdrawn (ADR-0011). Keep comments off the status
+# line: the immutability check reads the whole value.
 status: draft
 author:
 tracking-issue:
@@ -14,8 +14,9 @@ tags:
 
 > Enhancement proposals (KEP/RFC-style) are how larger changes and milestone plans are
 > proposed. Copy this file to `../proposals/draft/NNNN-short-title.md` (next free number) and
-> add a row to `../proposals/README.md`. When accepted, move it to `accepted/` and set
-> `status: accepted`; from then on it is never edited (ADR-0003). If the decision is
+> add a row to `../proposals/README.md`. It stays a draft while it is built; correct it where
+> the work differs. Once it is implemented and the board accepts it, it moves to `accepted/`
+> with `status: accepted`, and from then on it is never edited (ADR-0011). If the decision is
 > foundational rather than a change, it may instead warrant an ADR.
 
 ## Motivation
@@ -48,5 +49,5 @@ Effect on existing data, configuration, deployments, and the public interface.
 
 ## Open questions
 
-Mark unresolved points explicitly. A proposal is accepted only when none remain open
-(see `../../governance/GOVERNANCE.md`).
+Mark unresolved points explicitly. A proposal is accepted only once it is
+implemented and none remain open (ADR-0011; see `../../governance/GOVERNANCE.md`).

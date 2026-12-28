@@ -7,9 +7,11 @@ tags:
 # Enhancement proposals
 
 KEP/RFC-style proposals for larger changes and milestone plans. Start one by copying
-`../templates/proposal.md` into `draft/` with the next free number. Accepted proposals move
-to `accepted/` and are frozen (ADR-0003). This index is the authoritative record of each
-proposal's current status and supersession (ADR-0004).
+`../templates/proposal.md` into `draft/` with the next free number. The work starts when a
+maintainer agrees to it on the tracking issue, and the proposal stays a draft while it is
+built. Once it is implemented on `main`, it can be accepted: it moves to `accepted/` and is
+frozen (ADR-0011). This index is the authoritative record of each
+proposal's current status and supersession (ADR-0011).
 
 **What deserves a proposal:** work that spans several pull requests, changes how components
 interact, or defines a milestone. A bug fix or a contained feature doesn't need one; an

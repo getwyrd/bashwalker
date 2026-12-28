@@ -91,14 +91,17 @@ agent-specific discipline.
 - **Pick the class by intent** (`docs/design/README.md` is the map):
   - **ADR** (`docs/design/adr/`) — a settled decision and its reasons (ADR-0001).
   - **Proposal** (`docs/design/proposals/`) — an implementation plan or milestone scope;
-    ratified draft → accepted (ADR-0003).
+    draft → accepted, once implemented (ADR-0011).
   - **Spec** (`docs/design/specs/`) — a normative, versioned compatibility contract
-    (bytes, wire format, conformance) (ADR-0003).
+    (bytes, wire format, conformance) (ADR-0011).
   - **Architecture overview** (`docs/design/architecture/`) — the living description of
     the current system; update it in the same PR whenever the system changes.
   - **Review** (`docs/design/reviews/`) — a dated go/no-go or readiness assessment.
 - **Start from the template** in `docs/design/templates/` and add a row to the class index.
   For an ADR, follow [How an ADR is made](docs/design/adr/README.md#how-an-adr-is-made).
+- **Approval follows implementation** (ADR-0011). A document that is still `Proposed` or
+  `draft` does not block its own work: a maintainer's agreement on the tracking issue lets it
+  start. While you build it, correct the document where the two differ.
 - **Never accept a design document.** Write ADRs as `Proposed` and proposals and specs as
   `draft`; changing the status to Accepted, accepted or stable is the maintainer's act
   after the architecture board agrees, like the merge.
@@ -109,7 +112,7 @@ agent-specific discipline.
   proposal accepted or a spec stable, its file is frozen (`docs-immutability` enforces
   this). To change it, write a **new** doc carrying `supersedes: <old>`, change only the old
   file's `status:` to superseded (optionally adding `superseded-by:`) and nothing else, and
-  mark it superseded in the class index (ADR-0004). Small implementation facts go in the
+  mark it superseded in the class index (ADR-0011). Small implementation facts go in the
   living architecture or code comments, not back into an accepted proposal.
 - **Security-relevant changes** update the threat model (`docs/design/architecture/14-threat-model.md`
   and the summary in `.oss-scanner/threat_model.md`) in the same PR.

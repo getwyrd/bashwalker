@@ -1,7 +1,7 @@
 ---
 created: <DD.MM.YYYY HH:MM>
 type: spec
-# status: draft | stable | superseded | withdrawn (ADR-0003). Keep comments off the status
+# status: draft | stable | superseded | withdrawn (ADR-0011). Keep comments off the status
 # line: the immutability check reads the whole value.
 status: draft
 version: v<N>
@@ -56,5 +56,6 @@ property tests, fault-injection runs, or interoperability checks.
 
 ## Open questions
 
-Mark unresolved points explicitly. A stable spec should not retain open
+Mark unresolved points explicitly. A spec becomes stable only once an
+implementation follows it (ADR-0011), and a stable spec should not retain open
 questions that affect compatibility or conformance.

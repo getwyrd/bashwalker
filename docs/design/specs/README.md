@@ -6,8 +6,9 @@ tags:
 ---
 # Specifications
 
-Normative, versioned contracts (ADR-0003). This index is the authoritative record of each
-spec version's status and supersession (ADR-0004).
+Normative, versioned contracts. A version becomes stable only once an implementation on
+`main` follows it (ADR-0011). This index is the authoritative record of each
+spec version's status and supersession (ADR-0011).
 
 **When to write one:** before a second consumer depends on a format, such as a file layout,
 a wire protocol, or a log or data schema that one component writes and another reads. Most

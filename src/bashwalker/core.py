@@ -1184,8 +1184,14 @@ def _decoded(node: tree_sitter.Node) -> str:
     if node.type == "concatenation":
         return "".join(_decoded(child) for child in node.children)
     return lex_word(node.text.decode("utf-8", "replace"))[0]
-# From any `[` on, not only to the next `]`: subscripts nest (`a[b[0]+$(id)]`).
-_HIDDEN_SUBSCRIPT = re.compile(r"\[.*?(?:\$\(|`|\$\{)", re.S)
+
+
+def _hides_subscript(text: str) -> bool:
+    """Whether a `[` has a substitution anywhere after it, not only up to the next `]`:
+    subscripts nest (`a[b[0]+$(id)]`). Only the first `[` counts, so this is one pass: a
+    pattern that tries every `[` takes quadratic time on `[[[[…` (#173)."""
+    bracket = text.find("[")
+    return bracket >= 0 and _SUBSTITUTION_TEXT.search(text, bracket + 1) is not None
 
 
 def _dollar_read_across_blank(node: tree_sitter.Node) -> bool:
@@ -1379,7 +1385,7 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
             # `[ x || touch ]`: the grammar reads `||` as a test operator; bash ends the
             # command there and runs `touch ]`.
             note("operator inside [ ], which bash reads as ending the command")
-        if node.type in _TEXT_KINDS and _HIDDEN_SUBSCRIPT.search(_decoded(node)):
+        if node.type in _TEXT_KINDS and _hides_subscript(_decoded(node)):
             note("quoted text holding a subscript with a substitution bash may evaluate")
         if _is_arithmetic(node):
             # Inside `$(( ))`, `(( ))` and `for (( ))` bash expands quoted text again:
@@ -1419,7 +1425,7 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
         if node.type == "subscript":
             # The whole index, whose quoted pieces are separate nodes (`a['$(id)0']=1`).
             index = node.child_by_field_name("index")
-            if index is not None and _HIDDEN_SUBSCRIPT.search("[" + _decoded(index)):
+            if index is not None and _hides_subscript("[" + _decoded(index)):
                 note("quoted text holding a subscript with a substitution bash may evaluate")
         if node.type == "variable_assignment":
             # The grammar takes any word characters as the name (`сurl=1 ls`, `1a=1 ls`);
@@ -3363,6 +3369,20 @@ def _normalized(
     return joined, text, removed
 
 
+def _refuse_deep(tree: tree_sitter.Tree, max_depth: int) -> None:
+    """Raise ``ParseRefused`` when named nodes nest deeper than ``max_depth``, in one pass.
+    The walk visits every named node of the tree it walks at this depth or a greater one, so
+    for that tree this refuses nothing the walk would accept. The tree as written is checked
+    too, since it is scanned as well: it can be deeper than the tree with the continuations
+    removed (`a\\<newline>b=1`), and the line is then refused."""
+    stack = [(tree.root_node, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > max_depth:
+            raise ParseRefused("nesting too deep")
+        stack.extend((child, depth + 1) for child in node.named_children)
+
+
 def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
     """Parse and walk ``source``. Raises ``ParseRefused`` when a fact cannot be proven
     (Rule 2) or a limit is exceeded (Rule 5); the size cap is checked before parsing."""
@@ -3375,12 +3395,16 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
     if len(data) > limits.max_input_bytes:
         raise refused
     tree = parse_source(data)
+    # Before any scan of the tree: the scans run outside the work budget, and several do
+    # work at each level for all that is inside it (#173).
+    _refuse_deep(tree, limits.max_depth)
     # The scan runs on the line as written on every path, so removing continuations never
     # drops a reason (proposal 0002).
     found = untrusted_features(tree, data)
     normalized = _normalized(tree, data)
     if isinstance(normalized, tuple):
         tree, text, removed = normalized
+        _refuse_deep(tree, limits.max_depth)
         found += tuple(r for r in untrusted_features(tree, text) if r not in found)
         layer = Walk(untrusted=found)
         walker = Walker(text, layer, limits, written=data, removed=removed)
@@ -3602,12 +3626,7 @@ def _skip_prefixes(words: list[Word], time_reserved: bool = True) -> int | None:
     i = 0
     # `time` is a reserved word only as the first word, unquoted; after `command` or
     # `builtin` it is the external program, which runs what follows in a child process.
-    while (
-        time_reserved
-        and i < len(words)
-        and words[i].source == "time"
-        and all(w.source in ("time", "-p", "--") for w in words[:i])
-    ):
+    while time_reserved and i < len(words) and words[i].source == "time":
         i += 1  # `time time exec …`: each leading `time` is the reserved word
         # Its option is a word as written, once: `time "-p" git` and `time -p -p git` run `-p`.
         if i < len(words) and words[i].source == "-p":
@@ -3615,9 +3634,10 @@ def _skip_prefixes(words: list[Word], time_reserved: bool = True) -> int | None:
         if i < len(words) and words[i].source == "--":
             i += 1  # `time -- eval …`
         # Assignments may follow, before the command (`time X=1 export …`); the grammar
-        # parses them as words.
+        # parses them as words. A `time` after one is the external program.
         while i < len(words) and _ASSIGNMENT_WORD.match(words[i].source):
             i += 1
+            time_reserved = False
     while i < len(words) and words[i].literal and words[i].text in BUILTIN_PREFIXES:
         prefix = words[i].text
         i += 1
@@ -4079,6 +4099,8 @@ def _word_children(node: tree_sitter.Node) -> list[tree_sitter.Node]:
 def _redirect_descriptor(child: tree_sitter.Node, node: tree_sitter.Node) -> bool:
     """Whether ``child`` is the `{fd}` or number of a redirect written right after it,
     which the grammar leaves as a word (`unset B {fd}>x`, `declare -a {fd}>x`)."""
+    if not _is_descriptor_token(_node_text(child)):
+        return False  # before the climb, which costs a step per level
     # The redirect may hang on a statement further out (`x || unset B {fd}>x`): take the
     # next node at any level; it must start exactly where the token ends.
     after, current = child.next_sibling, node
@@ -4088,7 +4110,6 @@ def _redirect_descriptor(child: tree_sitter.Node, node: tree_sitter.Node) -> boo
         after is not None
         and after.type.endswith("_redirect")
         and after.start_byte == child.end_byte
-        and _is_descriptor_token(_node_text(child))
     )
 
 

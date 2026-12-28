@@ -988,8 +988,13 @@ _DEFAULT_OPERATORS = frozenset(
     (b"-", b":-", b"=", b":=", b"+", b":+", b"?", b":?")
 )
 # A `$'…'` in such a word is decoded and then expanded (`"${X:-$'\x24(id)'}"` runs id):
-# one that may give a `$` or backtick. Plain escapes (`$'a\tb'`) cannot.
-_ANSI_MAY_EXPAND = re.compile(rb"[$`]|\\[^tnrabeEfv'\"?]")
+# one that may give a `$` or backtick. Plain escapes (`$'a\tb'`) cannot. Nor can a `\\`
+# right before an ordinary character (`$'C:\\Temp'`, #106); before anything else the
+# backslash it decodes to may escape what follows when bash expands the word
+# (`"${X:-$'\\'\$(id)}"` runs id: the two backslashes pair up).
+_ANSI_MAY_EXPAND = re.compile(
+    rb"""(?!(?:[^\\$`]|\\[tnrabeEfv'"?]|\\\\(?=[^\\$`"}\n]))*\Z)""", re.S
+)
 # Nodes inside which quotes are read afresh, whatever quotes the node.
 _QUOTE_RESET = frozenset(("command_substitution", "process_substitution"))
 
@@ -1006,7 +1011,7 @@ def _kept_quotes(root: tree_sitter.Node) -> bool:
         node, in_double, kept = stack.pop()
         if kept and (
             node.type == "raw_string"
-            or node.type == "ansi_c_string" and _ANSI_MAY_EXPAND.search(node.text[2:-1])
+            or node.type == "ansi_c_string" and _ANSI_MAY_EXPAND.match(node.text[2:-1])
         ):
             return True
         if node.type in _QUOTE_RESET:

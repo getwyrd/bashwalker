@@ -421,6 +421,8 @@ def test_a_word_split_from_a_prefix_value_is_read_whole_before_it_is_a_prefix():
     ("echo ${X:-'${A:=y}'} \"${X#'${A:=y}'}\" \"$(: ${X:-'${A:=y}'})\"", []),
     # A `$'…'` that can decode to no `$` or backtick expands nothing.
     ("echo \"${X:-$'a\\tb'}\"", []),
+    ("echo \"${X:-$'C:\\\\Temp'}\"", []),  # `\\\\` gives one backslash, before a letter (#106)
+    ("echo \"${X:-$'C:\\\\Temp\\\\new dir'}\"", []),
     # A pattern or replacement word reads quotes afresh, also around a nested default.
     ("echo \"${X/a/'${A:=y}'}\" \"${X/a/${Y:-'${A:=y}'}}\" \"${X:-${Y#'${A:=y}'}}\"", []),
 ])
@@ -532,6 +534,26 @@ KEPT_QUOTES = "single quotes in a double-quoted ${name:-word}, which bash expand
 ])
 def test_writes_the_walker_cannot_name_are_untrusted(command, feature):
     assert feature in bashwalker.walk(command).untrusted, command
+
+
+@pytest.mark.parametrize("body", [
+    "\\\\",  # last: it may escape what follows the string
+    "a\\\\",
+    "\\\\\\\\",
+    "\\\\\\x24(id)",
+    "\\\\\\n",  # a backslash and a newline: a continuation
+    "\\\\\\\"",
+    "\\\\}",
+    "\\x24(id)",
+    "\\\\T\\x24(id)",
+])
+def test_a_decoded_backslash_that_may_escape_what_follows_is_untrusted(body):
+    """#106: only a `\\` before an ordinary character of the same `$'…'` is harmless.
+    When the decoded backslash is the string's last character, it pairs with one written
+    after the string, and a `$(id)` behind that one runs (bash 5.1-5.3)."""
+    walked = bashwalker.walk("echo \"${X:-$'" + body + "'}\"")
+    assert any("single quotes in a double-quoted" in f for f in walked.untrusted)
+    assert bashwalker.walk("echo \"${X:-$'" + body + "'\\$(id)}\"").untrusted
 
 
 def test_a_quoted_bracket_in_a_key_does_not_end_the_name():

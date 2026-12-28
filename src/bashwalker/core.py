@@ -1536,6 +1536,11 @@ class Walker:
     def text(self, node: tree_sitter.Node) -> str:
         return self.span(node.start_byte, node.end_byte)
 
+    def joined(self, node: tree_sitter.Node) -> str:
+        """The node's text as bash reads it, its line continuations removed: for a name,
+        which checks and callers compare (`PS\\<newline>4` is `PS4`, #129)."""
+        return self.source[node.start_byte : node.end_byte].decode("utf-8", "surrogatepass")
+
     def span(self, start: int, end: int) -> str:
         """The text from ``start`` to ``end`` as written: with the line continuations
         removed inside it put back (`al\\<newline>pha`), so ``make_word`` reads it as bash
@@ -2235,7 +2240,7 @@ def _for(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
         if not _IDENTIFIER.fullmatch(variable.text):
             # bash refuses the loop (`for 1x in a`); the grammar takes any word characters.
             walker.note_untrusted("assignment to a name that is not a bash identifier")
-        names = [walker.text(variable)]
+        names = [walker.joined(variable)]
         if node.children and node.children[0].type == "select":
             names.append("REPLY")  # the line the user typed
         for name in names:
@@ -2813,7 +2818,7 @@ def _assignment(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()):
     if name_node is not None and name_node.type == "subscript":
         inner = name_node.child_by_field_name("name")
         name_node = inner if inner is not None else name_node
-    name = walker.text(name_node) if name_node is not None else walker.text(node)
+    name = walker.joined(name_node if name_node is not None else node)
     value = make_word(walker.text(value_node)) if value_node is not None else None
     record = Assignment(name=name, value=value, role=ctx.role or "standalone")
     walker.layer.assignments.append(record)

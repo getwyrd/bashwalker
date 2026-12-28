@@ -1001,6 +1001,28 @@ def test_words_next_to_redirects_are_kept():
     assert [w.text for w in invocation.words] == [""]
 
 
+@pytest.mark.parametrize("command, name, role", [
+    ("export F\\\nOO=bar", "FOO", "declaration"),
+    ("F\\\nOO=bar", "FOO", "standalone"),
+    ("F\\\nOO=bar ls", "FOO", "prefix"),
+    ("F\\\nOO[1]=bar", "FOO", "standalone"),
+    ("for F\\\nOO in a; do :; done", "FOO", "loop"),
+    (": ${F\\\nOO:=bar}", "FOO", "default"),
+])
+def test_a_name_across_a_continuation_is_the_one_bash_assigns(command, name, role):
+    """#129: `Assignment.name` is the identifier, not its spelling."""
+    walked = bashwalker.walk(command)
+    assert [(a.name, a.role) for a in walked.assignments] == [(name, role)]
+    assert "backslash-newline" in walked.untrusted
+
+
+def test_a_code_variable_across_a_continuation_keeps_its_reason():
+    for command in ("PS\\\n4=x", "for PS\\\n4 in x; do :; done"):
+        assert "a variable bash runs as code (PS4, PROMPT_COMMAND, …) is set" in (
+            bashwalker.walk(command).untrusted
+        )
+
+
 def test_prefix_before_words_that_may_expand_to_nothing_is_standalone():
     # #28. Checked against bash 5.3 (`env -i bash --norc --noprofile -c '…; echo $PATH'`):
     # when the words expand to no command name, bash runs no command and keeps the

@@ -383,6 +383,30 @@ def test_a_word_split_from_a_prefix_value_is_read_whole_before_it_is_a_prefix():
     assert not walked.untrusted
 
 
+@pytest.mark.parametrize("command", [
+    "A=(x)y B['key]=value'] printf ok",  # no continuation: was a trusted walk
+    "A=(x)y B\\\n['key]=value'] printf ok",
+    'A=(x)y B["key]=value"] printf ok',
+])
+def test_a_quoted_bracket_does_not_end_a_prefix_subscript(command):
+    """#124: bash finds no `]=` outside the quotes, so the word is the command it runs
+    (bash 5.3.9: "B[key]=value]: command not found"), not a prefix assignment."""
+    walked = bashwalker.walk(command)
+    assert [w.text for w in walked.invocations[0].words] == ["B[key]=value]", "printf", "ok"]
+    assert [a.name for a in walked.assignments] == ["A"]
+    assert walked.untrusted
+
+
+@pytest.mark.parametrize("word, name", [
+    ("B[1]=2", "B"), ("B[1]+=2", "B"), ("B['k']=2", "B"), ('B["k"]=2', "B"),
+    ("B['k]']=2", ""),  # an assignment whose name the walker does not read
+])
+def test_a_closed_prefix_subscript_is_still_an_assignment(word, name):
+    walked = bashwalker.walk(f"A=(x)y {word} printf ok")
+    assert [w.text for w in walked.invocations[0].words] == ["printf", "ok"]
+    assert [a.name for a in walked.assignments] == ["A", name]
+
+
 @pytest.mark.parametrize("command, writes", [
     # The lines of #90: bash assigns each name, though no `variable_assignment` node does.
     ("for SUDO_PROMPT in x; do :; done", [("SUDO_PROMPT", "loop")]),

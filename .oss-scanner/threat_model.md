@@ -82,6 +82,9 @@ PR number from the payload and posts a fixed comment. A change that adds an
 - **What a command name runs is not changed unseen.** `hash -p`, `enable` other than a
   listing (only `-a`, `-p`, `-s`, `-n` with no name and no `--`), and writes to
   `BASH_CMDS` or `BASH_ALIASES` make the tree untrusted.
+- **Expansions the parser did not read are flagged.** The grammar keeps a pattern or a
+  regex as text; a substitution, arithmetic or evaluating `${…}` in it makes the tree
+  untrusted (`echo ${x#$(id)}`, #165).
 - **Grammar disagreements are flagged.** A line that tree-sitter-bash reads differently
   from bash gives a non-empty `Walk.untrusted`, never a clean tree.
   That includes the end of a `[[ … ]]` test bash reads elsewhere (`[[ -1 ]]#x`,

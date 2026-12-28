@@ -654,6 +654,46 @@ def test_the_unparsed_default_expansion_scan_is_linear(line):
     assert time.perf_counter() - start < 1.0
 
 
+@pytest.mark.parametrize("command", [
+    "echo ${x#$(id)}",
+    "echo ${x#b`id`}",
+    'echo "${x%%b$(id)}"',
+    "echo ${x/b$(id)/c}",
+    "echo ${x^^$(id)}",
+    "echo ${x#<(id)}",
+    "echo ${x#$((X))}",
+    "echo ${x#${y:X}}",
+    "echo ${x/${!y}/b}",
+    "echo ${x#${v@P}}",
+    "echo ${y:-$[X]}",
+    "echo ${y:-`id`}",
+    'echo "${y:+`id`}"',
+    "[[ a =~ ${x:X} ]]",
+    "[[ a =~ ^(${!x})$ ]]",
+    "[[ a =~ ${#:X} ]]",
+    "[[ a =~ ${v@P} ]]",
+    "[[ a == b$[X]c ]]",
+])
+def test_an_expansion_in_text_the_parser_did_not_read_is_untrusted(command):
+    """#165: the grammar reads a pattern or a regex as text; bash runs what is in it."""
+    assert "expansion in text the parser did not read" in bashwalker.walk(command).untrusted, command
+
+
+@pytest.mark.parametrize("command", [
+    "echo ${x#a*} ${x%%.*} ${x/a/b} ${x##*/}",
+    "echo ${x#$y} ${x#${y}} ${x#${y%/}/} ${x#\"$y\"}",
+    "echo ${x#\\$(id)}",
+    "[[ $x =~ ^${y}$ ]]",
+    "[[ $x =~ ${y:-b}|${z%/}|$y ]]",
+    "[[ $x =~ $(id) ]]",
+    "[[ $x =~ ^\\$\\( ]]",
+    "echo $(id) `id` \"$(id)\" $((1 + 2))",
+    "echo '${x#$(id)}'",
+])
+def test_expansions_the_parser_reads_or_that_run_nothing_stay_trusted(command):
+    assert bashwalker.walk(command).untrusted == (), command
+
+
 def test_rule1_quoted_text_is_trusted():
     for command in (
         "echo '?(a)' \"*(b)\" \\@\\(c\\)",

@@ -1441,7 +1441,14 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
     # here-doc delimiters (only quotes are removed from them). All of these are nodes.
     unexpanded = bytearray(single)
     expansions = set()
+    opened = set()  # where a substitution the parser did read starts, or its backtick ends
     for node in _iter_nodes(root):
+        if node.type in ("regex", "word", "extglob_pattern") and any(
+            not _escaped(node.text, m.start()) for m in re.finditer(rb"[<>]\(", node.text)
+        ):
+            note(UNREAD_EXPANSION)  # `${x#<(id)}`
+        if node.type in ("command_substitution", "arithmetic_expansion"):
+            opened.update((node.start_byte, node.end_byte - 1))
         if node.type == "expansion":
             expansions.add(node.start_byte)
         elif node.type in ("comment", "heredoc_start", "heredoc_end") or (
@@ -1464,6 +1471,16 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
         note("here-doc the parser did not place")
     for i in range(len(source) - 1):
         pair = source[i : i + 2]
+        if (
+            (pair in (b"$(", b"$[") or pair[:1] == b"`" or pair == b"${" and i not in expansions)
+            and i not in opened
+            and not unexpanded[i]
+            and not _escaped(source, i)
+            and not (pair == b"${" and _PLAIN_EXPANSION.match(source, i))
+        ):
+            # `${x#$(id)}`, `[[ a =~ ${x:Y} ]]`: the grammar reads a pattern or regex as
+            # text, so the command or the arithmetic in it is in no node, and bash runs it (#165).
+            note(UNREAD_EXPANSION)
         if pair == b"\\\n" and not single[i]:
             note("backslash-newline")
         elif pair[1:] == b"(" and pair[:1] in (b"?", b"*", b"+", b"@", b"!"):
@@ -2258,6 +2275,16 @@ def _for(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
             walker.layer.assignments.append(Assignment(name=name, value=None, role="loop"))
     _publish(walker, _values(node, "for_word"))
     _children(walker, node, ctx, depth, bound)
+
+
+UNREAD_EXPANSION = "expansion in text the parser did not read"
+# A `${…}` that evaluates nothing itself: a name or a special parameter, an index that is a
+# number, `@` or `*`, then the end or an operator that takes a word or a pattern. What that
+# word holds is scanned on its own.
+_PLAIN_EXPANSION = re.compile(
+    rb"\$\{#?(?:[A-Za-z_][A-Za-z0-9_]*(?:\[(?:[0-9]+|[@*])\])?|[0-9]+|[@*#?$!-])"
+    rb"(?:[}#%/^,]|:?[-+?])"
+)
 
 
 def _expansion(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:

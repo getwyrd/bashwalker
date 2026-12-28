@@ -154,6 +154,23 @@ def compatible(walker: tuple, other: tuple) -> bool:
     return all(w is None or w == o for w, o in zip(walker, other))
 
 
+@pytest.mark.parametrize("text", [
+    "! ! echo ran", "time ! echo ran", "time -p ! echo ran", "! ! { echo ran; }",
+    "time if echo ran; then :; fi", "time for i in 1; do echo ran; done",
+])
+def test_bash_runs_the_command_after_a_reserved_word(tmp_path, text):
+    """#167: the grammar takes the reserved word for the command."""
+    import subprocess
+
+    ran = subprocess.run(
+        [oracle._tool("bash"), "--norc", "--noprofile", "-c", text],
+        cwd=tmp_path, env={"PATH": "/usr/bin:/bin"}, input="",
+        capture_output=True, text=True, timeout=10,
+    )
+    assert ran.stdout == "ran\n", (text, ran)
+    assert bashwalker.walk(text).untrusted, text
+
+
 def differences(walker: list[tuple], other: list[tuple]) -> list[str]:
     if len(walker) < len(other):
         return [f"walker reports {len(walker)} commands, oracle {len(other)}: {other}"]

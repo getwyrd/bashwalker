@@ -679,6 +679,53 @@ def test_rule1_harmless_options_stay_trusted(command):
     assert bashwalker.walk(command).untrusted == (), command
 
 
+@pytest.mark.parametrize("command", [
+    "! ! git push",
+    "! ! ! git push",
+    "time ! git push",
+    "time -p ! git push",
+    "time -- ! git push",
+    "! time ! git push",
+    "true && ! ! git push",
+    "if ! ! git push; then :; fi",
+    "echo $(! ! git push)",
+    "! ! >/dev/null git push",
+    "! ! A=1 git push",
+    "! ! { git push; }",
+    "! ! if git push; then :; fi",
+    "time if git push; then :; fi",
+    "time while git push; do break; done",
+    "time until git push; do break; done",
+    "time for i in 1; do git push; done",
+    "! ! let X",
+    "time ! exec </x",
+    "time ]]",  # a syntax error in bash
+    "time -p ]] x",
+])
+def test_a_reserved_word_read_as_the_command_is_untrusted(command):
+    """#167: the walk reported `!`, `if`, … as the command, and `git push` as arguments."""
+    reason = "reserved word the parser took for a command name"
+    assert reason in bashwalker.walk(command).untrusted, command
+
+
+@pytest.mark.parametrize("command", [
+    "! git push",
+    "time git push",
+    "time -p git push",
+    "! time git push",
+    "if ! git push; then echo '!'; fi",
+    "echo ! if then",
+    "'!' x",  # quoted: a command name, in bash too
+    "\\if x",
+    "</dev/null ! x",  # after a redirect or an assignment `!` is a command name
+    "A=1 ! x",
+    "command ! x",
+    "in x",
+])
+def test_a_command_that_is_no_reserved_word_stays_trusted(command):
+    assert bashwalker.walk(command).untrusted == (), command
+
+
 # `enable` only lists builtins in these forms; with a name it changes what the name runs.
 ENABLE_LISTING = ["enable", "enable -a", "enable -p", "enable -s", "enable -n", "enable -ap; ls"]
 

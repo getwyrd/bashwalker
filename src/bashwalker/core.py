@@ -3392,6 +3392,10 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
         # bash reads an unquoted `]]` in command position as the reserved word, so
         # `true && ]]` is a syntax error; the grammar takes it for a command name (#82).
         walker.note_untrusted("]] as a command name, a reserved word in bash")
+    if any(i.kind == "command" and _reserved_command(i) for i in layer.invocations):
+        # `! ! git push`, `time ! git push`, `time if a; then b; fi`: the grammar takes the
+        # reserved word for the command and the real command for its arguments (#167).
+        walker.note_untrusted("reserved word the parser took for a command name")
     if any(_may_set_nocasematch(i) for i in layer.invocations):
         # With nocasematch a pattern matches its text in any case (`[[ A == "a" ]]`). It
         # changes no other fact, so the tree stays trusted (ADR-0010 covers reading).
@@ -3492,6 +3496,29 @@ def _time_reserved(node: tree_sitter.Node) -> bool:
         if child.type in ("command_name", "word"):
             return True
     return True
+
+
+# The reserved words bash knows where a command starts, but `time`, which the walker reads.
+# `in` is one only inside `for`, `select` and `case`.
+_COMMAND_KEYWORDS = frozenset(
+    ("!", "[[", "]]", "{", "}", "case", "coproc", "do", "done", "elif", "else", "esac", "fi",
+     "for", "function", "if", "select", "then", "until", "while")
+)
+
+
+def _reserved_command(invocation: Invocation) -> bool:
+    """Whether the command word, after a reserved `time` and its options, is a reserved
+    word of bash. It must be unquoted, with no assignment or redirect before it."""
+    if not invocation.time_reserved:
+        return False
+    words, i = invocation.words, 0
+    while i < len(words) and words[i].source == "time":
+        i += 1
+        if i < len(words) and words[i].source == "-p":
+            i += 1
+        if i < len(words) and words[i].source == "--":
+            i += 1
+    return i < len(words) and words[i].source in _COMMAND_KEYWORDS
 
 
 def _skip_prefixes(words: list[Word], time_reserved: bool = True) -> int | None:

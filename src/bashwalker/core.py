@@ -1454,6 +1454,17 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
             if not quoted[i] and not _escaped(source, i):
                 note("extglob pattern")
         elif pair == b"${" and not single[i]:
+            offset = _SPECIAL_SUBSTRING.match(source, i)
+            if (
+                offset
+                and not unexpanded[i]
+                and not _escaped(source, i)
+                and not _pure(offset.group(1).decode("utf-8", "replace"))
+            ):
+                # `${#:X}`, `${!:X}`: a substring of `$#` or `$!`, whose offset is
+                # arithmetic. The grammar has no node for it, so the arithmetic rule, which
+                # reads nodes, does not see it (#17).
+                note(UNPROVEN_ARITHMETIC)
             if source[i + 2 : i + 3] in (b" ", b"\t", b"\n", b"|"):
                 note("bash 5.3 ${ } substitution")
             elif (
@@ -2258,6 +2269,9 @@ INDIRECT = "!"  # an assignment through a name the walker cannot read (`${!x:=y}
 # Text the grammar did not parse as an expansion that may write a variable: `${`, an
 # optional `!`, a parameter, then a subscript or `=` / `:=` (#90, #119).
 _UNPARSED_WRITE = re.compile(rb"\$\{!?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])(?:\[|:?=)")
+# A substring of `$#` or `$!`, up to the first `}`. `:-`, `:=`, `:?` and `:+` are other
+# operators.
+_SPECIAL_SUBSTRING = re.compile(rb"\$\{[#!]:(?![-=?+])([^}]*)")
 _MAY_ASSIGN = re.compile(
     rb"\$\{(?:!(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])|[A-Za-z_][A-Za-z0-9_]*)(?:\[|:?=)"
 )
@@ -3337,7 +3351,7 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
     # A line continuation outside single quotes (`OPT\<newline>IND=$X`): bash joins the
     # pieces into a name the arithmetic checks would match, so they cannot rule it out.
     if "backslash-newline" in layer.untrusted or _unproven_arithmetic(tree.root_node):
-        walker.note_untrusted("arithmetic on a value the walker cannot prove is a number")
+        walker.note_untrusted(UNPROVEN_ARITHMETIC)
     if any(_holds_substitution_text(a.value) for a in layer.assignments):
         # A quoted value that spells a substitution: bash may evaluate it later, also
         # once pieces are joined (`x='a['; x+='$(id)]'; : $((x))`).
@@ -3792,6 +3806,7 @@ _BASH_INTEGERS = frozenset(
      "BASH_SUBSHELL", "OPTIND", "MAILCHECK", "HISTCMD")
 )
 _INT_CONSTANT = re.compile(r"(?<![\w$])(?:0[xX][0-9A-Fa-f]+|[0-9]+#[0-9A-Za-z@_]+|[0-9]+)(?![\w#])")
+UNPROVEN_ARITHMETIC = "arithmetic on a value the walker cannot prove is a number"
 _PURE_ARITHMETIC = re.compile(r"[\s0-9+\-*/%<>=!&|^~?:,()]*")
 _ARITHMETIC_TESTS = ("-eq", "-ne", "-lt", "-le", "-gt", "-ge")
 _DECLARERS = ("declare", "typeset", "local", "export", "readonly")

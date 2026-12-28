@@ -84,8 +84,8 @@ This is the enforcement backstop the Code of Conduct refers to: deliberate and d
 
 | Decision type | Process | Authority |
 |---------------|---------|-----------|
-| Architecture decision (ADR) | [ADR-0001](../design/adr/0001-record-architecture-decisions.md) lifecycle (Proposed → Accepted → Superseded) | Architecture board |
-| Enhancement proposal | `../design/proposals/` (draft → accepted) | Architecture board |
+| Architecture decision (ADR) | [ADR-0001](../design/adr/0001-record-architecture-decisions.md) lifecycle (Proposed → Accepted → Superseded), accepted once implemented (ADR-0011) | Architecture board |
+| Enhancement proposal | `../design/proposals/` (draft → accepted, once implemented, ADR-0011) | Architecture board |
 | Specification version bump | `../design/specs/` (strict change process) | Architecture board |
 | Routine code change | Pull-request review | Maintainers |
 | Changes to *this* document | See below | Unanimous maintainers |
@@ -94,6 +94,8 @@ This is the enforcement backstop the Code of Conduct refers to: deliberate and d
 A **new feature** is never a routine change: it enters through an enhancement proposal (`../design/proposals/`) and is therefore the **architecture board's** decision, not an individual maintainer's merge.
 
 An ADR — and likewise a specification or proposal — is moved to **Accepted** only when it carries **no unresolved `[OPEN]` items**: open questions must be resolved, or deferred to a named follow-up, before ratification.
+
+Ratification comes after implementation ([ADR-0011](../design/adr/0011-approval-follows-implementation.md)): an ADR or proposal is accepted, and a specification made stable, only once what it describes is on `main`. The decision to **start** the work comes first and is recorded as a maintainer's comment on the tracking issue; where the decision is the board's, that comment records the board's agreement. During bootstrap the founding maintainer gives it as chair.
 
 ## Amending this document
 

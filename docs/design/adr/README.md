@@ -7,7 +7,7 @@ tags:
 # Architecture Decision Records
 
 Numbered, immutable records of significant decisions and *why* they were made. An ADR is
-never edited after acceptance; a later ADR supersedes it (ADR-0004). This index is the
+never edited after acceptance; a later ADR supersedes it (ADR-0011). This index is the
 authoritative record of each ADR's current status. Format: the lightweight Nygard template
 (ADR-0001); start from `../templates/adr.md`.
 
@@ -18,8 +18,8 @@ Example: wyrd's [ADR index](https://github.com/getwyrd/wyrd/blob/main/docs/desig
 
 ## How an ADR is made
 
-The rules are in ADR-0001 (lifecycle), ADR-0004 (supersession) and
-[GOVERNANCE.md](../../governance/GOVERNANCE.md) (who accepts). In order:
+The rules are in ADR-0001 (lifecycle), ADR-0011 (approval after implementation,
+supersession) and [GOVERNANCE.md](../../governance/GOVERNANCE.md) (who accepts). In order:
 
 1. **Open an issue** that states the question. Every pull request needs one, and the
    discussion before there is a draft belongs there.
@@ -32,14 +32,18 @@ The rules are in ADR-0001 (lifecycle), ADR-0004 (supersession) and
 4. **Add it to the index** below, with status `Proposed`, in the same pull request.
 5. **Open the pull request** with `Refs #N` for the issue. Discussion happens there; a
    Proposed ADR may be edited freely, before and after it merges.
-6. **Accept it.** When the architecture board (GOVERNANCE.md) agrees and no **[OPEN]**
-   items are left, change `status:` to `Accepted` and the index row to match, then merge.
-   This edit is the act of acceptance; only a maintainer makes it, never an agent. From
-   here the file is frozen (`docs-immutability`).
-7. **Change it later only by superseding it** (ADR-0004): a new ADR with
-   `supersedes: NNNN`, the old file's `status:` changed to `Superseded` (optionally with
-   `superseded-by:`) and nothing else, and the old index row changed to
-   `Superseded by NNNN`, all in one pull request.
+6. **Implement it.** Once a maintainer agrees on the issue that the work can start, build it
+   while the ADR is still Proposed, and correct the ADR where the two differ. A decision
+   with no code to write is implemented when the project's documents and checks follow it.
+7. **Accept it.** When it is implemented on `main`, the architecture board (GOVERNANCE.md)
+   agrees and no **[OPEN]** items are left, change `status:` to `Accepted` and the index row
+   to match, then merge. This edit is the act of acceptance; only a maintainer makes it,
+   never an agent. From here the file is frozen (`docs-immutability`).
+8. **Change it later only by superseding it** (ADR-0011): a new ADR with
+   `supersedes: NNNN`. The old ADR stays in force until the new one is accepted; the pull
+   request that accepts it also changes the old file's `status:` to `Superseded`
+   (optionally with `superseded-by:`) and nothing else, and the old index row to
+   `Superseded by NNNN`.
 
 ADR-0001 has no Rejected status: if the board does not agree, close the pull request
 without merging it.
@@ -62,6 +66,7 @@ frontmatter, and both sides of every supersession agree. Run
 | [0008](0008-unproven-means-worst-case.md) | A fact not proven is reported as the worst case | Proposed |
 | [0009](0009-arithmetic-trusted-only-as-literal-numbers.md) | Arithmetic is trusted only when it is literal numbers | Proposed |
 | [0010](0010-options-that-change-reading-are-untrusted.md) | Options that change how bash reads the line make the tree untrusted | Proposed |
+| [0011](0011-approval-follows-implementation.md) | A design document is approved only once it is implemented | Proposed |
 
 ## ADR candidates
 

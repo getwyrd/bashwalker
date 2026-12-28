@@ -36,7 +36,7 @@ tags:
 ## 2.3 Conventions
 
 - Design documents live in `docs/design/`: this architecture (arc42), decision records
-  (ADR-0001), and proposals and specifications (ADR-0003, ADR-0004). The `docs-check` and
+  (ADR-0001), and proposals and specifications (ADR-0011). The `docs-check` and
   `docs-immutability` checks enforce their format and that frozen documents stay frozen.
 - **A security-relevant change updates the threat model in the same pull request:** both
   §14 and `.oss-scanner/threat_model.md` (AGENTS.md).

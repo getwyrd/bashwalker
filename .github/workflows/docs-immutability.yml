@@ -2,9 +2,8 @@ name: docs-immutability
 
 # Ratified design documents are append-only:
 #   - ADRs: Proposed -> Accepted -> Superseded (ADR-0001).
-#   - Proposals: draft -> accepted -> implemented/superseded/withdrawn
-#     (ADR-0003).
-#   - Specs: draft -> stable -> superseded/withdrawn (ADR-0003).
+#   - Proposals: draft -> accepted -> superseded/withdrawn (ADR-0011).
+#   - Specs: draft -> stable -> superseded/withdrawn (ADR-0011).
 #
 # The `status:` field in YAML frontmatter is the source of truth. This check
 # fails a pull request only when it modifies, deletes, or renames a document
@@ -20,7 +19,7 @@ name: docs-immutability
 # be byte-for-byte unchanged, and the stamp is one-way (a Superseded base is
 # frozen again). This lets the final "-> Superseded" transition in each lifecycle
 # above be recorded on the document itself; every other edit to a frozen document
-# still fails. ADR-0004 defines this stamp together with the class-index record.
+# still fails. ADR-0011 defines this stamp together with the class-index record.
 #
 # Migration note: legacy records with no YAML frontmatter are outside this
 # regime until converted. Once converted, a non-editable base status freezes the
@@ -143,7 +142,7 @@ jobs:
                 ;;
               docs/design/specs/*)
                 # An index page under specs/ (`type: index` in its frontmatter, such as
-                # the spec index) is not a spec and carries no status: ADR-0004 keeps
+                # the spec index) is not a spec and carries no status: ADR-0011 keeps
                 # index edits allowed. The type is read from the base, so a pull request
                 # cannot exempt a spec by relabelling it, and a path rule is avoided,
                 # because in a case pattern `*` also matches `/`.

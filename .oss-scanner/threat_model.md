@@ -90,6 +90,8 @@ PR number from the payload and posts a fixed comment. A change that adds an
   in one in double quotes):
   bash drops that backslash before it parses the inner command, also inside single
   quotes there, so `` `echo "\$HOME"` `` expands `$HOME` (#122).
+  A lone `$` before a blank, which the grammar joins to the next word, is flagged too:
+  `<<<$ echo ran` runs `echo` (#143).
 - **Redirect words bash reads otherwise are flagged.** A word after a close (`>&-`,
   `<&-`), which has no target (`0>&- y` passes `y`), and a descriptor after an escaped
   metacharacter (`\;0>&-` is the word `;0` and a close of stdout) give a non-empty

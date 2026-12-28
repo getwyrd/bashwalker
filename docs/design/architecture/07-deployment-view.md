@@ -21,7 +21,7 @@ bashwalker @ git+https://github.com/getwyrd/bashwalker@57abac30f45269508425e5133
 ```
 
 A release is published by `.github/workflows/release.yml`, run by hand from `main` after
-the release PR (the version bump) has merged (CONTRIBUTING.md, "Releasing"):
+the release PR has merged (CONTRIBUTING.md, "Releasing"):
 
 | Job | What it does |
 |---|---|

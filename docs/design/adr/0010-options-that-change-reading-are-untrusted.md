@@ -35,7 +35,7 @@ The tree is untrusted when the line:
   a command that may write it), with the same
   checks as for the variables bash runs as code, which now also cover `${PS4:=…}`. A word
   that only spells the name (`echo POSIXLY_CORRECT`) is no write, unless the line runs code
-  the walker does not see (#39);
+  the walker does not see or bash expands an operand of a builtin that may write (#39);
 - runs code the walker does not see (`eval`, `source`, `.`, `fc`, `trap`, `alias`, a code
   option such as `mapfile -C`, `enable -f` or `jobs -x`, or an unreadable command word) when another command may run
   after it: one written after it, or the same command run again by a loop or function.

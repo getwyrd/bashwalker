@@ -277,6 +277,7 @@ def test_a_trusted_line_that_names_a_variable_leaves_it_alone(tmp_path, command,
     "x=; read -d $x -d POSIXLY_CORRECT <<<hello",
     "x=; mapfile -d $x -d POSIXLY_CORRECT <<<hello",
     'set --; read -p "$@" -p POSIXLY_CORRECT <<<hello',
+    'x=POSIXLY_CORRECT; e=; read -p $e -p "$x" <<<hello',
 ])
 def test_an_expansion_that_moves_a_destination_is_untrusted(tmp_path, text):
     """#39: the expansion gives no word, so the option after it is its argument and the

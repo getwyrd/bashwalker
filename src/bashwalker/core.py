@@ -3467,10 +3467,26 @@ def _may_write(layer: Walk, names: re.Pattern) -> bool:
     """Whether a command of the line may write a variable ``names`` matches, given by name
     (`read PS4`, `declare PS4=x`, `unset PS4`). A word that only spells the name writes
     nothing (`echo PS4`, `x=PS4`, #39); where the walker cannot tell, any word counts."""
-    if any(_runs_unseen_code(i) for i in layer.invocations):
+    if any(_runs_unseen_code(i) or _expands_for_a_writer(i) for i in layer.invocations):
         # `x=PS4; eval "read $x"`: the write is in code the walker does not see.
         return any(names.match(w.text) for w in layer.words)
     return any(_invocation_may_write(i, names) for i in layer.invocations)
+
+
+def _expands_for_a_writer(invocation: Invocation) -> bool:
+    """Whether bash expands an operand of a builtin that may write a variable. Such a word
+    may give the name (`x=PS4; … "$x"`) or any number of words, which moves the others:
+    `read -p $x -p PS4` writes PS4 when `$x` is empty."""
+    words = list(invocation.words)
+    head = _builtin_head(words, invocation.time_reserved)
+    if head is None:
+        return any(not w.literal for w in words)
+    command = words[head].text
+    return (
+        command in _BUILTINS
+        and command not in _WRITES_NO_OPERAND
+        and any(not w.literal for w in words[head + 1 :])
+    )
 
 
 def _invocation_may_write(invocation: Invocation, names: re.Pattern) -> bool:
@@ -3484,10 +3500,6 @@ def _invocation_may_write(invocation: Invocation, names: re.Pattern) -> bool:
     if command in _WRITES_NO_OPERAND:
         return False
     if command in _VARIABLE_WRITERS:
-        if any(not w.literal for w in operands):
-            # `read -p $x -p PS4` writes PS4 when `$x` is empty: a word bash expands may
-            # give any number of words, so the position of the others is not known.
-            return True
         written, unread = _destinations(command, [(w.text, w.literal) for w in operands])
         return unread or any(names.match(name) for name in written)
     if command in _BUILTINS:

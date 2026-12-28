@@ -3484,6 +3484,10 @@ def _invocation_may_write(invocation: Invocation, names: re.Pattern) -> bool:
     if command in _WRITES_NO_OPERAND:
         return False
     if command in _VARIABLE_WRITERS:
+        if any(not w.literal for w in operands):
+            # `read -p $x -p PS4` writes PS4 when `$x` is empty: a word bash expands may
+            # give any number of words, so the position of the others is not known.
+            return True
         written, unread = _destinations(command, [(w.text, w.literal) for w in operands])
         return unread or any(names.match(name) for name in written)
     if command in _BUILTINS:

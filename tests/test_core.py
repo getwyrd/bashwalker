@@ -639,6 +639,13 @@ def test_a_word_that_only_names_a_variable_writes_nothing(command, name):
     "x=@; compgen -V $x -W a",
     "x=@; trap \"read $x\" EXIT",
     "f() { \"$@\"; }; f unset @",
+    "x=; read -p $x -p @",  # an empty `$x` makes `-p` the prompt
+    "x=; read -d $x -d @",
+    "x=; read -p $x -r @",
+    "x=; mapfile -d $x -d @",
+    'set --; read -p "$@" -p @',
+    "x=; printf $x -v @ y",
+    "printf -v line %s $x @",
     "x=@; read $x",
     "x=@; export \"$x=1\"",
     "x=@; unset $x",

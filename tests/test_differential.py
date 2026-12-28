@@ -272,6 +272,29 @@ def test_a_trusted_line_that_names_a_variable_leaves_it_alone(tmp_path, command,
     assert ran.stdout == "same\n", (text, ran)
 
 
+@pytest.mark.parametrize("text", [
+    "x=; read -p $x -p POSIXLY_CORRECT <<<hello",
+    "x=; read -d $x -d POSIXLY_CORRECT <<<hello",
+    "x=; mapfile -d $x -d POSIXLY_CORRECT <<<hello",
+    'set --; read -p "$@" -p POSIXLY_CORRECT <<<hello',
+])
+def test_an_expansion_that_moves_a_destination_is_untrusted(tmp_path, text):
+    """#39: the expansion gives no word, so the option after it is its argument and the
+    name is a destination: bash writes it."""
+    import subprocess
+
+    ran = subprocess.run(
+        [oracle._tool("bash"), "--norc", "--noprofile", "-c",
+         f'{text}\n[ -n "${{POSIXLY_CORRECT+x}}" ] && echo written'],
+        cwd=tmp_path, env={"PATH": "/usr/bin:/bin"}, stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, timeout=10,
+    )
+    assert ran.stdout == "written\n", (text, ran)
+    assert "a shell option that changes how bash reads the line is set" in (
+        bashwalker.walk(text).untrusted
+    ), text
+
+
 def test_bash_xtracefd_closes_a_terminal_stdin_and_is_untrusted():
     # Unsetting BASH_XTRACEFD closes the descriptor it names. On a terminal (read and
     # write) bash accepts 0, so the shell's stdin is closed while the walk would say

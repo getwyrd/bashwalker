@@ -172,6 +172,8 @@ request (draft proposal 0001). Releases older than 5.0 are not supported.
   read, any indirect `${!name}` and any `coproc` are flagged. Arithmetic run by `eval`, `source` or a
   callback is the caller's (the walker reports those commands, not what they run); a
   hidden command reached through arithmetic in one line otherwise is in scope.
+  An argument of `read` or `mapfile` that may give no word or several is flagged too, since
+  it moves the name they write (`read -p $x -p 'a[X]'`, #168).
 - An assignment before command words that may all expand to nothing (`PATH=… $(true)`,
   #28, first reported as nl-shell#212) is reported `standalone`, since bash then runs no
   command and keeps it in the shell; before 0.2 it was a `prefix`. Only a literal word

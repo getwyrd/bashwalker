@@ -592,7 +592,16 @@ def word_parts(source: str) -> tuple[WordPart, ...]:
         nxt = source[i + 1 : i + 2]
         if c == "\\":
             if nxt == "\n":
-                break  # bash removes it before reading the word: it may join a name
+                # bash removes it before reading the word: it may join a name, or an
+                # extglob operator to its `(` (`@\\<newline>(foo)`, #108).
+                k = i
+                while source[k : k + 2] == "\\\n":
+                    k += 2
+                if source[k : k + 1] == "(" and segs and segs[-1][1] == i and (
+                    source[i - 1] in "+@!"
+                ):
+                    i = segs.pop()[0]
+                break
             if nxt:
                 add(i, i + 2, nxt, "unquoted")
             else:

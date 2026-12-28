@@ -2117,6 +2117,77 @@ def test_rule5_work_and_depth_budgets():
         bashwalker.walk(chain)
 
 
+NESTED = {
+    "$(": ")", '"$(': ')"', "echo $(": ")", "cat <(": ")", "${a[": "]}", '"${a:-': '}"',
+    "$(( ": " ))", "[ $(": ") ]", "export a=$(": ")", "$(\\\n": ")", "a && ": "", "{ ": "; }",
+}
+
+
+@pytest.mark.parametrize("opening, closing", NESTED.items(), ids=list(NESTED))
+def test_rule5_deep_nesting_is_refused_before_any_scan(monkeypatch, opening, closing):
+    """#173: the scans run outside the work budget and took time that grew with the square
+    of the nesting. The depth limit refuses the line before they start."""
+    n = 8100 // len(opening + closing)
+    inner = "" if opening[-1] in "(\n" else "a"
+    scanned = []
+    real = core.untrusted_features
+    monkeypatch.setattr(
+        core, "untrusted_features", lambda *a: scanned.append(1) or real(*a)
+    )
+    start = time.perf_counter()
+    with pytest.raises(bashwalker.ParseRefused, match="nesting too deep"):
+        bashwalker.walk(opening * n + inner + closing * n)
+    assert time.perf_counter() - start < 1.0
+    assert not scanned
+
+
+def test_rule5_the_early_depth_check_refuses_nothing_the_walk_accepts(monkeypatch):
+    """The depth of the tree is at most the depth the walk reaches (a here-doc is visited
+    one level deeper), so without the early check the walk refuses the same lines."""
+    limits = [bashwalker.Limits(max_depth=d) for d in (3, 6)]
+
+    def outcomes():
+        for command in corpus():
+            for limit in limits:
+                try:
+                    bashwalker.walk(command, limit)
+                    yield True
+                except bashwalker.ParseRefused:
+                    yield False
+
+    early = list(outcomes())
+    monkeypatch.setattr(core, "_refuse_deep", lambda tree, max_depth: None)
+    assert early == list(outcomes())
+
+
+def test_rule5_the_depth_limit_holds_for_the_line_as_written():
+    """`a\\<newline>b=1` nests deeper as written than as `ab=1`. Both trees are scanned, so
+    the limit holds for both."""
+    limit = bashwalker.Limits(max_depth=2)
+    assert bashwalker.walk("ab=1", limit).assignments
+    with pytest.raises(bashwalker.ParseRefused, match="nesting too deep"):
+        bashwalker.walk("a\\\nb=1", limit)
+
+
+def test_rule5_repeated_brackets_are_linear():
+    """#173: the scan looked for a substitution from every `[`."""
+    line = 'echo "' + "[" * 60000 + '"'
+    limits = bashwalker.Limits(max_input_bytes=1 << 20, max_work=1 << 20)
+    tree = core.parse_source(line.encode())
+    start = time.perf_counter()
+    core.untrusted_features(tree, line.encode())
+    assert time.perf_counter() - start < 3.0
+
+
+def test_rule5_repeated_time_is_linear():
+    """`time time … a`: each reserved `time` compared all the words before it (#173)."""
+    limits = bashwalker.Limits(max_input_bytes=1 << 20, max_work=1 << 20)
+    start = time.perf_counter()
+    walked = bashwalker.walk("time " * 12000 + "a", limits)
+    assert time.perf_counter() - start < 5.0
+    assert core.command_head(walked.invocations[0]).text == "a"
+
+
 def test_rule5_limits_are_the_callers():
     with pytest.raises(bashwalker.ParseRefused, match="input over 1 KiB"):
         bashwalker.walk("a" * 1025, bashwalker.Limits(max_input_bytes=1024))

@@ -1263,6 +1263,17 @@ def test_a_here_string_word_keeps_the_substitution_it_touches():
     assert walked.redirects[0].feed.kind == "unknown"
 
 
+def test_a_line_walked_as_written_gives_the_grammars_split():
+    """#135, proposal 0002 step 1: the continuation in single quotes is text, so nothing
+    is removed and no piece is rejoined. bash's here-string is `alpha`; the walk reports
+    the grammar's `al`, with `pha` as an argument. The line is untrusted, so these facts
+    are best-effort: changing them is allowed, but a deliberate choice."""
+    walked = bashwalker.walk("cat <<<al\\\npha 'a\\\nb'")
+    assert "backslash-newline" in walked.untrusted
+    assert [w.text for w in walked.invocations[0].words] == ["cat", "pha", "a\\\nb"]
+    assert [r.target.text for r in walked.redirects] == ["al"]
+
+
 def test_a_descriptor_name_with_a_lone_surrogate_is_walked():
     walked = bashwalker.walk("cat </dev/null {fd[\udc80]}>/dev/null")
     assert walked.redirects[-1].display.startswith("{fd[")

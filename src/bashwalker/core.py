@@ -1566,6 +1566,10 @@ class Walker:
         # Where each redirect target starts, so a later redirect's descriptor that is
         # the same token is caught (`>& 2>f`, #82).
         self.target_starts: set[int] = set()
+        # A descriptor the tree shows as one word before a redirect, by where the redirect
+        # starts: its key may hold quoted blanks (`{v['a b']}>x`), which
+        # `adjacent_token`'s scan stops at (#110).
+        self.descriptor_words: dict[int, int] = {}
         # Per invocation, in the same order: its command node's byte span and whether a
         # loop or function body around it may run it again after later commands.
         self.spans: list[tuple[int, int, bool]] = []
@@ -1624,11 +1628,21 @@ class Walker:
         """The token written right before ``start`` and its text as bash reads it: from
         the parsed text, whose line continuations are removed (#118)."""
         source, i = self.source, start
+        if start in self.descriptor_words:
+            i = self.descriptor_words[start]
+            return i, source[i:start].decode("utf-8", "surrogatepass")
         while i > 0 and source[i - 1] not in b" \t\n;&|()<>":
             i -= 1
         if i == start:
             return None
         return i, source[i:start].decode("utf-8", "surrogatepass")
+
+    def note_descriptor_word(self, start: int, end: int) -> None:
+        """Remember the word at ``start``-``end``, which the tree shows whole, if it is a
+        `{name}` descriptor of a redirect that starts at ``end``."""
+        text = self.source[start:end].decode("utf-8", "surrogatepass")
+        if _NAMED_DESCRIPTOR.fullmatch(text) and _metachar_or_edge(self.source, start - 1):
+            self.descriptor_words[end] = start
 
     def in_heredoc_run(self, start: int) -> bool:
         """True when ``start`` is inside a ``<<`` run with no descriptor in
@@ -2537,6 +2551,10 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
     # descriptor by the same test `_descriptor` uses is taken out of the words; any other
     # word written against a redirect (`rm -rf />/dev/null`) stays an argument.
     fd_tokens = set()
+    redirect_starts = {r.start_byte for r in redirect_nodes}
+    for w in word_nodes:
+        if w.end_byte in redirect_starts:
+            walker.note_descriptor_word(w.start_byte, w.end_byte)
     for r in redirect_nodes:
         if r.child_by_field_name("descriptor") is not None:
             continue
@@ -3053,6 +3071,7 @@ def _redirect_operands(walker: Walker, spans, floor: int) -> list[tuple[int, int
         ):
             if _skipped_word_before(source, a, floor):
                 walker.note_untrusted("redirect operand the parser split where bash does not")
+            walker.note_descriptor_word(a, b)
             floor = b
             continue
         if not _metachar_or_edge(source, b):

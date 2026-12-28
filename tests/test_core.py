@@ -1200,6 +1200,19 @@ def test_rule3_path_stdin_keeps_its_redirect():
     assert [(r.operator, r.target.text) for r in invocation.redirects] == [("<", "self/fd/4")]
 
 
+@pytest.mark.parametrize("key", ["'a\\\nb'", "'a b'", '"a b"', "'a;b'"])
+@pytest.mark.parametrize("before", ["", "</dev/null "])
+def test_a_named_descriptor_keeps_its_quoted_key(before, key):
+    """#110: bash assigns the descriptor to the key as quoted, backslash-newline or blank
+    included, and passes no argument."""
+    walked = bashwalker.walk(f": {before}{{v[{key}]}}>/dev/null")
+    assert [w.text for w in walked.invocations[0].words] == [":"]
+    redirect = walked.redirects[-1]
+    assert redirect.descriptor == f"{{v[{key}]}}"
+    assert redirect.display == f"{{v[{key}]}}>/dev/null"
+    assert walked.untrusted  # the key is an index the walker cannot prove is a number
+
+
 def test_words_next_to_redirects_are_kept():
     def words(command):
         (invocation,) = bashwalker.walk(command).invocations

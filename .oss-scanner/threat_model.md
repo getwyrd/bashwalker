@@ -80,7 +80,8 @@ PR number from the payload and posts a fixed comment. A change that adds an
 - **A reserved word is no command name.** Where the grammar takes one for the command
   (`! ! git push`, `time if a; then b; fi`), the tree is untrusted (#167).
 - **The shell's stdin is not closed unseen.** Any write or `unset` of `BASH_XTRACEFD`,
-  whose `unset` closes the descriptor it names, makes the tree untrusted.
+  whose `unset` closes the descriptor it names, makes the tree untrusted. A word that
+  only spells the name (`echo BASH_XTRACEFD`) is no write (#39).
 - **What a command name runs is not changed unseen.** `hash -p`, `enable` other than a
   listing (only `-a`, `-p`, `-s`, `-n` with no name and no `--`), and writes to
   `BASH_CMDS` or `BASH_ALIASES` make the tree untrusted.

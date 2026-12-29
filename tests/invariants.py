@@ -83,6 +83,7 @@ def check_walk(line: str) -> bashwalker.Walk | None:
     start = time.process_time()
     try:
         walked = bashwalker.walk(line)
+        assert isinstance(walked, bashwalker.Walk)
     except bashwalker.ParseRefused as refused:
         walked = None
         assert str(refused) in REFUSALS, "a refusal with a text of its own"

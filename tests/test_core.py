@@ -3435,3 +3435,35 @@ def test_no_reason_is_written_out_where_it_is_used():
             ):
                 assert not isinstance(node.args[0], (ast.Constant, ast.JoinedStr)), (
                     path.name, node.lineno)
+
+
+def test_a_continuation_stays_in_what_is_shown_and_not_in_what_is_read():
+    """#186: a published source or display is the line as written; a name, a descriptor and
+    an operator are what bash reads, with the backslash-newline removed."""
+    c = "\\\n"
+    walk = bashwalker.walk(f"A{c}B=x{c}y pri{c}ntf a{c}b 1{c}2>/dev/nu{c}ll")
+    (assignment,), (invocation,) = walk.assignments, walk.invocations
+    assert (assignment.name, assignment.value.text, assignment.value.source) == (
+        "AB", "xy", f"x{c}y")
+    assert [(w.text, w.source) for w in invocation.words] == [
+        ("printf", f"pri{c}ntf"), ("ab", f"a{c}b")]
+    (out,) = invocation.redirects
+    assert (out.descriptor, out.target.text, out.target.source, out.display) == (
+        "12", "/dev/null", f"/dev/nu{c}ll", f"1{c}2>/dev/nu{c}ll")
+    (feed,) = bashwalker.walk(f"cat <<<w{c}x").invocations[0].redirects
+    assert (feed.target.text, feed.display) == ("wx", f"<<<w{c}x")
+
+    assert bashwalker.walk(f"f{c}oo() {{ :; }}").functions == ["foo"]
+    (declared,) = bashwalker.walk(f"export F{c}OO=b{c}r").assignments
+    assert (declared.name, declared.value.text) == ("FOO", "br")
+    (test,) = bashwalker.walk(f"[ a{c}b = c ]").invocations
+    assert [w.source for w in test.words] == ["[", f"a{c}b", "=", "c", "]"]
+    walk = bashwalker.walk(f"[[ x =={c} a{c}b ]]")
+    assert [(w.role, w.word.text, w.word.source) for w in walk.construct_words] == [
+        ("test_operand", "x", "x"), ("test_pattern", "ab", f"a{c}b")]
+    walk = bashwalker.walk(f"[[ 1 -e{c}q 1 ]]")
+    assert [w.word.text for w in walk.construct_words] == ["1", "1"]
+
+    # A continuation in single quotes stays text, so the whole line is walked as written.
+    walk = bashwalker.walk(f"A=(x)y B[\"1{c}2\"]=1 printf 'a{c}b'")
+    assert [w.text for w in walk.invocations[0].words] == ["printf", f"a{c}b"]

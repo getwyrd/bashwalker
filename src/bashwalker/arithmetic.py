@@ -37,7 +37,7 @@ from bashwalker.checks import (
     _skip_prefixes,
 )
 from bashwalker.facts import Invocation, Word
-from bashwalker.grammar import _iter_nodes, _join_touching, _lenient, _node_text, _opening
+from bashwalker.grammar import _Scan, _iter_nodes, _join_touching, _lenient, _node_text, _opening
 from bashwalker.words import _NAME, lex_word, make_word
 
 _INT_CONSTANT = re.compile(r"(?<![\w$])(?:0[xX][0-9A-Fa-f]+|[0-9]+#[0-9A-Za-z@_]+|[0-9]+)(?![\w#])")
@@ -152,17 +152,17 @@ def _in_double_bracket(node: tree_sitter.Node) -> bool:
 
 
 def _unproven_arithmetic(
-    root: tree_sitter.Node, source: bytes, invocations: Iterable[Invocation]
+    root: tree_sitter.Node, source: bytes, invocations: Iterable[Invocation], scan: _Scan
 ) -> bool:
     """``source`` is the text ``root`` was parsed from, ``invocations`` the commands the
     walk read from it. What a command's words mean is judged on those, so that no check
     reads another command than the walk reports (#190); the rest is judged on the tree."""
-    return any(_unproven_node(node, source) for node in _iter_nodes(root)) or any(
+    return any(_unproven_node(node, source, scan) for node in _iter_nodes(root, scan)) or any(
         map(_unproven_command, invocations)
     )
 
 
-def _unproven_node(node: tree_sitter.Node, source: bytes) -> bool:
+def _unproven_node(node: tree_sitter.Node, source: bytes, scan: _Scan) -> bool:
     kind = node.type
     if kind == "arithmetic_expansion":
         return not _pure(" ".join(_node_text(c) for c in node.named_children))
@@ -177,7 +177,8 @@ def _unproven_node(node: tree_sitter.Node, source: bytes) -> bool:
     if kind == "test_command" and _node_text(node).startswith("[[") and any(
         e in _node_text(node) for e in _WORD_EXPANSIONS
     ) and any(
-        d.type == "test_operator" and _node_text(d) in _ARITHMETIC_TESTS for d in _iter_nodes(node)
+        d.type == "test_operator" and _node_text(d) in _ARITHMETIC_TESTS
+        for d in _iter_nodes(node, scan)
     ):
         return True  # `[[ ~ -eq 0 ]]`: the grammar reads `~` as an operator, bash as $HOME
     if kind == "binary_expression" and _in_double_bracket(node) and any(

@@ -107,11 +107,12 @@ from bashwalker.grammar import (
     REDIRECT_KINDS,
     REDIRECT_OPERATORS,
     SIMPLE_KINDS,
+    _Scan,
     named_kinds,
     parse_source,
 )
 from bashwalker.reasons import UNPROVEN_ARITHMETIC, UNREAD_EXPANSION, UNREMOVED
-from bashwalker.trust import untrusted_features
+from bashwalker.trust import _untrusted_features, untrusted_features
 from bashwalker.walker import (
     HANDLERS,
     INDIRECT,
@@ -126,7 +127,7 @@ from bashwalker.walker import (
 from bashwalker.words import _holds_substitution_text, lex_word, make_word, word_parts
 
 
-def _refuse_deep(tree: tree_sitter.Tree, max_depth: int) -> None:
+def _refuse_deep(tree: tree_sitter.Tree, max_depth: int, scan: _Scan) -> None:
     """Raise ``ParseRefused`` when named nodes nest deeper than ``max_depth``, in one pass.
     The walk visits every named node of the tree it walks at this depth or a greater one, so
     for that tree this refuses nothing the walk would accept. The tree as written is checked
@@ -135,6 +136,7 @@ def _refuse_deep(tree: tree_sitter.Tree, max_depth: int) -> None:
     stack = [(tree.root_node, 0)]
     while stack:
         node, depth = stack.pop()
+        scan.spend()
         if depth > max_depth:
             raise ParseRefused("nesting too deep")
         stack.extend((child, depth + 1) for child in node.named_children)
@@ -164,24 +166,25 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
     if len(data) > limits.max_input_bytes:
         raise refused
     tree = parse_source(data, limits.max_parse_seconds)
+    scan = _Scan(len(data))
     # Before any scan of the tree: the scans run outside the work budget, and several do
     # work at each level for all that is inside it (#173).
-    _refuse_deep(tree, limits.max_depth)
+    _refuse_deep(tree, limits.max_depth, scan)
     # The scan runs on the line as written on every path, so removing continuations never
     # drops a reason (proposal 0002).
-    found = untrusted_features(tree, data)
-    normalized = _normalized(tree, data, limits.max_parse_seconds)
+    found = _untrusted_features(tree, data, scan)
+    normalized = _normalized(tree, data, limits.max_parse_seconds, scan)
     if isinstance(normalized, tuple):
         tree, text, removed = normalized
-        _refuse_deep(tree, limits.max_depth)
-        found += tuple(r for r in untrusted_features(tree, text) if r not in found)
+        _refuse_deep(tree, limits.max_depth, scan)
+        found += tuple(r for r in _untrusted_features(tree, text, scan) if r not in found)
         layer = Walk(untrusted=found)
-        walker = Walker(text, layer, limits, written=data, removed=removed)
+        walker = Walker(text, layer, limits, scan, written=data, removed=removed)
     else:
         if normalized == reasons.UNREMOVED and reasons.UNREMOVED not in found:
             found += (reasons.UNREMOVED,)
         layer = Walk(untrusted=found)
-        walker = Walker(data, layer, limits)
+        walker = Walker(data, layer, limits, scan)
     walker.visit(tree.root_node, Ctx(stdin=TERMINAL, shell=walker.new_shell(None)), 0)
     _check_walk(tree, walker)
     for check, reason in _COMMAND_CHECKS:
@@ -190,7 +193,7 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
     # A line continuation outside single quotes (`OPT\<newline>IND=$X`): bash joins the
     # pieces into a name the arithmetic checks would match, so they cannot rule it out.
     if reasons.BACKSLASH_NEWLINE in layer.untrusted or walker.regrouped or _unproven_arithmetic(
-        tree.root_node, walker.source, layer.invocations
+        tree.root_node, walker.source, layer.invocations, scan
     ):
         walker.note_untrusted(reasons.UNPROVEN_ARITHMETIC)
     if any(_holds_substitution_text(a.value) for a in layer.assignments):

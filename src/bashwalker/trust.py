@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 
 import tree_sitter
@@ -18,6 +19,7 @@ from bashwalker.grammar import (
     _QUOTED_DELIMITER,
     _TEST_EXPRESSIONS,
     _TEXT_KINDS,
+    _Scan,
     _escaped,
     _exact,
     _heredoc_runs,
@@ -34,13 +36,13 @@ from bashwalker.grammar import (
 from bashwalker.words import _NAME_BYTES, _SUBSTITUTION_TEXT, _ansi_c, _hides_subscript, lex_word
 
 
-def _masks(root: tree_sitter.Node, size: int) -> tuple[bytearray, bytearray]:
+def _masks(root: tree_sitter.Node, size: int, scan: _Scan) -> tuple[bytearray, bytearray]:
     """Two byte masks over the source: ``single`` (inside single or ANSI-C quotes) and
     ``quoted`` (also inside double-quoted text, here-doc text and comments)."""
     single = bytearray(size)
     quoted = bytearray(size)
     bodies, spans = [], []
-    for node in _iter_nodes(root):
+    for node in _iter_nodes(root, scan):
         if node.type == "heredoc_body":
             bodies.append(node)
         elif node.type in ("raw_string", "ansi_c_string"):
@@ -82,7 +84,7 @@ def _backtick_body(node: tree_sitter.Node) -> tuple[int, int] | None:
     return first.end_byte, end
 
 
-def _double_quoted_backticks(root: tree_sitter.Node) -> set[int]:
+def _double_quoted_backticks(root: tree_sitter.Node, scan: _Scan) -> set[int]:
     """The ids of the backtick substitutions a double-quoted string encloses within the
     same substitution, in one pass (Rule 5). Also through an expansion
     (`"${a:+`…`}"`), where bash reads the backtick text otherwise: flagging that too
@@ -91,6 +93,7 @@ def _double_quoted_backticks(root: tree_sitter.Node) -> set[int]:
     stack = [(root, False)]
     while stack:
         node, quoted = stack.pop()
+        scan.spend()
         if quoted and _backtick_body(node) is not None:
             found.add(node.id)
         if node.type in _QUOTE_RESET:
@@ -118,7 +121,7 @@ _ANSI_MAY_EXPAND = re.compile(
 _QUOTE_RESET = frozenset(("command_substitution", "process_substitution"))
 
 
-def _kept_quotes(root: tree_sitter.Node) -> bool:
+def _kept_quotes(root: tree_sitter.Node, scan: _Scan) -> bool:
     """Whether a single-quoted node is in the word of a ``${name:-word}`` that is itself
     in double quotes or a here-doc body, where bash keeps the quotes as text (also in a
     concatenation, `"${X:-a'b'}"`). The pattern and replacement words of the other
@@ -128,6 +131,7 @@ def _kept_quotes(root: tree_sitter.Node) -> bool:
     stack = [(root, False, False)]
     while stack:
         node, in_double, kept = stack.pop()
+        scan.spend()
         if kept and (
             node.type == "raw_string"
             or node.type == "ansi_c_string" and _ANSI_MAY_EXPAND.match(node.text[2:-1])
@@ -156,13 +160,13 @@ def _kept_quotes(root: tree_sitter.Node) -> bool:
     return False
 
 
-def _bracket_redirects(node: tree_sitter.Node) -> list[tree_sitter.Node]:
+def _bracket_redirects(node: tree_sitter.Node, scan: _Scan) -> list[tree_sitter.Node]:
     """The redirect-operator tokens inside a single-bracket test (``[ x > y ]``).
     tree-sitter-bash reads them as test operators; bash runs ``[`` as a command, so for
     bash they are redirections. ``[[ … ]]`` compares strings and is not affected."""
     if node.type != "test_command" or not node.children or node.children[0].type != "[":
         return []
-    return [n for n in _iter_nodes(node) if not n.is_named and n.type in REDIRECT_OPERATORS]
+    return [n for n in _iter_nodes(node, scan) if not n.is_named and n.type in REDIRECT_OPERATORS]
 
 
 def _decoded(node: tree_sitter.Node) -> str:
@@ -264,7 +268,14 @@ def _misplaced_heredoc(redirect: tree_sitter.Node, source: bytes) -> str | None:
 
 
 def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]:
-    """Rule 1. The features that make the tree untrusted (empty means trusted)."""
+    """Rule 1. The features that make the tree untrusted (empty means trusted). No limit
+    applies here; ``walk()`` applies its own."""
+    return _untrusted_features(tree, source, _Scan(math.inf))
+
+
+def _untrusted_features(
+    tree: tree_sitter.Tree, source: bytes, scan: _Scan
+) -> tuple[str, ...]:
     root = tree.root_node
     found: list[str] = []
 
@@ -274,8 +285,10 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
 
     heredocs = []
     # Only a line with both can hold a `\"` bash drops in a double-quoted backtick.
-    in_quotes = _double_quoted_backticks(root) if b"`" in source and b'\\"' in source else set()
-    for node in _iter_nodes(root):
+    in_quotes: set[int] = set()
+    if b"`" in source and b'\\"' in source:
+        in_quotes = _double_quoted_backticks(root, scan)
+    for node in _iter_nodes(root, scan):
         if node.is_error or node.type == ERROR_KIND:
             note(reasons.SYNTAX_ERROR)
         if node.is_missing:
@@ -323,7 +336,7 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
             note(reasons.DOLLAR_JOINED)
         if node.type in SIMPLE_KINDS and _joined_across_lines(node):
             note(reasons.COMMAND_ACROSS_LINES)
-        if _bracket_redirects(node):
+        if _bracket_redirects(node, scan):
             note(reasons.BRACKET_REDIRECT)
         if node.type in ("file_redirect", "herestring_redirect") and _joined_across_lines(node):
             # `cat >` then a new line `y`: bash reports a syntax error at the newline; the
@@ -335,7 +348,7 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
             # `[ x ]1<&2`: bash reads `]1` as one word and `<&2` as a redirect of fd 0;
             # the grammar ends the test at `]` and gives the `1` to the redirect.
             note(reasons.BRACKET_JOINED)
-        if _bracket_operators(node):
+        if _bracket_operators(node, scan):
             # `[ x || touch ]`: the grammar reads `||` as a test operator; bash ends the
             # command there and runs `touch ]`.
             note(reasons.BRACKET_OPERATOR)
@@ -344,7 +357,7 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
         if _is_arithmetic(node):
             # Inside `$(( ))`, `(( ))` and `for (( ))` bash expands quoted text again:
             # `$(( '$(id)0' ))` and `$'\x24(id)'` there run `id`.
-            for inner in _iter_nodes(node):
+            for inner in _iter_nodes(node, scan):
                 if inner.type in _TEXT_KINDS and _SUBSTITUTION_TEXT.search(_decoded(inner)):
                     note(reasons.QUOTED_ARITHMETIC)
                     break
@@ -367,18 +380,18 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
                 name = name.child_by_field_name("name") or name
             if name is None or not _IDENTIFIER.fullmatch(name.text):
                 note(reasons.ASSIGNMENT_NAME)
-    if _kept_quotes(root):
+    if _kept_quotes(root, scan):
         # `"${X:-'$(id)'}"`: in double quotes bash keeps the single quotes of a default
         # word as text and expands what they hold; the grammar reads them as quoting,
         # so the substitution or write in them is not a node.
         note(reasons.KEPT_QUOTES)
-    single, quoted = _masks(root, len(source))
+    single, quoted = _masks(root, len(source), scan)
     # Text bash does not expand beyond single quotes: comments, quoted here-doc bodies and
     # here-doc delimiters (only quotes are removed from them). All of these are nodes.
     unexpanded = bytearray(single)
     expansions = set()
     opened = set()  # where a substitution the parser did read starts, or its backtick ends
-    for node in _iter_nodes(root):
+    for node in _iter_nodes(root, scan):
         if node.type in ("regex", "word", "extglob_pattern") and any(
             not _escaped(node.text, m.start()) for m in re.finditer(rb"[<>]\(", node.text)
         ):
@@ -456,7 +469,7 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
 _REDIRECT_BYTES = frozenset(b"<>")
 
 
-def _bracket_operators(node: tree_sitter.Node) -> list[tree_sitter.Node]:
+def _bracket_operators(node: tree_sitter.Node, scan: _Scan) -> list[tree_sitter.Node]:
     """The tokens of a single-bracket test, outside its words, that bash reads as shell
     syntax rather than as part of a word: any token holding a metacharacter (`||`, `&&`,
     `|`, `&`, `(`), which ends the command or is an error, so the grammar's reading is
@@ -468,6 +481,7 @@ def _bracket_operators(node: tree_sitter.Node) -> list[tree_sitter.Node]:
     stack = [node]  # iterative: deep nesting must reach Rule 5, not the Python stack
     while stack:
         for child in stack.pop().children:
+            scan.spend()
             if not child.is_named:
                 if _unescaped_metachar(child.text, _REDIRECT_BYTES) or (
                     child.type not in REDIRECT_OPERATORS and set(child.text) & _REDIRECT_BYTES

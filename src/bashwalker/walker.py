@@ -36,7 +36,6 @@ from bashwalker.checks import (
     _time_reserved,
 )
 from bashwalker.facts import (
-    DEFAULT_LIMITS,
     PIPE,
     UNKNOWN,
     Assignment,
@@ -60,6 +59,7 @@ from bashwalker.grammar import (
     _PLAIN_DELIMITER,
     _QUOTED_DELIMITER,
     _TEST_EXPRESSIONS,
+    _Scan,
     _escaped,
     _exact,
     _heredoc_runs,
@@ -143,7 +143,8 @@ class Walker:
         self,
         source: bytes,
         layer: Walk,
-        limits: Limits = DEFAULT_LIMITS,
+        limits: Limits,
+        scan: _Scan,
         written: bytes | None = None,
         removed: list[int] | None = None,
     ) -> None:
@@ -157,6 +158,7 @@ class Walker:
         self.removed = removed or []
         self.layer = layer
         self.limits = limits
+        self.scan = scan
         self.visits: dict[tuple[int, int, int], int] = {}
         self.work = 0
         self.heredoc_runs = _heredoc_runs(source)
@@ -441,7 +443,7 @@ def _test_command(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ())
     recorded as loose (Rule 1 also marks it). ``[[ … ]]`` is a keyword: no Invocation."""
     loose: list[Redirect] = []
     skip: set[int] = set()
-    for token in _bracket_redirects(node):
+    for token in _bracket_redirects(node, walker.scan):
         after = token.next_sibling
         end = after.end_byte if after is not None else token.end_byte
         skip.add(token.id)
@@ -1841,7 +1843,7 @@ def _check_walk(tree: tree_sitter.Tree, walker: Walker) -> None:
     invocation per simple command node and per `[ … ]` test."""
     named = 0
     simple = 0
-    for node in _iter_nodes(tree.root_node):
+    for node in _iter_nodes(tree.root_node, walker.scan):
         if not node.is_named:
             continue
         named += 1

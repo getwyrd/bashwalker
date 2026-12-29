@@ -5,5 +5,5 @@
 anthropic==2.24.0
 httpx2==2.13.1
 httpcore2==2.13.1
-pydantic==2.13.5
+pydantic==2.14.4
 truststore==0.10.5

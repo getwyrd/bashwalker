@@ -10,6 +10,9 @@ from dataclasses import dataclass, field
 MAX_INPUT_BYTES = 8 * 1024
 MAX_WORK = 4096
 MAX_DEPTH = 100
+# CPU time for one parse_source(). The slowest line at the size cap we found needs 0.08 s on
+# a developer machine; some lines of 200 bytes take the parser exponential time (#226).
+MAX_PARSE_SECONDS = 0.5
 
 
 @dataclass(frozen=True)
@@ -19,6 +22,7 @@ class Limits:
     max_input_bytes: int = MAX_INPUT_BYTES
     max_work: int = MAX_WORK
     max_depth: int = MAX_DEPTH
+    max_parse_seconds: float = MAX_PARSE_SECONDS
 
 
 DEFAULT_LIMITS = Limits()

@@ -13,6 +13,7 @@ import itertools
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -2839,6 +2840,62 @@ def test_rule5_over_cap_is_never_parsed(monkeypatch):
     assert calls == []
 
 
+@pytest.mark.parametrize(
+    "unit",
+    ["[ a =~ b ]|", "[ $a =~ b ] | ", "[ /|]] |", "! [in &&]]|", "<(( [ time | [: |",
+     "[a-z]|[ # ; a \n =~| "],
+)
+def test_rule5_a_line_the_parser_needs_exponential_time_for_is_refused(unit):
+    # 40 of them would take the parser about an hour: no other limit applies inside it
+    # (#226). In a process of its own, since nothing in this one could stop the parser if
+    # the limit did not. Also at the size cap, where only the line without its continuation
+    # is slow, and without a walk.
+    script = """
+import sys
+import bashwalker
+unit = sys.argv[1]
+less = bashwalker.Limits(max_parse_seconds=0.05)
+for parse in (
+    lambda: bashwalker.walk(unit * 40),
+    lambda: bashwalker.walk(unit * (8192 // len(unit)), less),
+    lambda: bashwalker.walk("a\\\\\\nb;" + unit * 40, less),
+    lambda: bashwalker.parse_source((unit * 40).encode(), 0.05),
+):
+    try:
+        parse()
+    except bashwalker.ParseRefused as exc:
+        print(exc)
+"""
+    # The package these tests import, not one that is installed.
+    env = {**os.environ, "PYTHONPATH": str(Path(bashwalker.__file__).parents[1])}
+    done = subprocess.run(
+        [sys.executable, "-c", script, unit],
+        capture_output=True, text=True, timeout=30, env=env,
+    )
+    assert done.stdout.splitlines() == ["parse budget exceeded"] * 4, done.stderr
+
+
+def test_rule5_the_parse_budget_is_the_callers():
+    line = "[ a =~ b ]|" * 20
+    bashwalker.walk(line)
+    # The parser does not ask whether to stop on a short line or on one long word.
+    for text in (line, "echo hello", "a" * 8192):
+        with pytest.raises(bashwalker.ParseRefused, match="^parse budget exceeded$"):
+            bashwalker.walk(text, bashwalker.Limits(max_parse_seconds=0))
+    # Each parse gets the budget, the one of the line without its continuations too.
+    seen = []
+
+    def parse(source, max_seconds):
+        seen.append(max_seconds)
+        return bashwalker.parse_source(source, max_seconds)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("bashwalker.core.parse_source", parse)
+        patch.setattr("bashwalker.continuations.parse_source", parse)
+        bashwalker.walk("a\\\nb", bashwalker.Limits(max_parse_seconds=7))
+    assert seen == [7, 7]
+
+
 def test_rule5_oversized_text_is_refused_before_encoding():
     class Huge(str):
         def encode(self, *args, **kwargs):
@@ -3489,6 +3546,6 @@ def test_the_command_checks_read_the_words_the_walk_reports(monkeypatch):
     parse = core.parse_source
     for module in (core, continuations, arithmetic):
         if hasattr(module, "parse_source"):
-            monkeypatch.setattr(module, "parse_source", lambda b: parses.append(b) or parse(b))
+            monkeypatch.setattr(module, "parse_source", lambda b, *a: parses.append(b) or parse(b, *a))
     assert bashwalker.walk("; ".join(["[ a ]"] * 100)).untrusted == ()
     assert len(parses) == 1

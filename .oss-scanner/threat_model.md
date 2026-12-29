@@ -138,7 +138,9 @@ PR number from the payload and posts a fixed comment. A change that adds an
   command, gives a non-empty `Walk.untrusted` (ADR-0010).
 - **Coprocesses are flagged.** A `coproc` where bash reserves the word (first in a command,
   or after a reserved `time`) gives a non-empty `Walk.untrusted` (#26).
-- **Bounded work.** Input over the size cap is refused before it is parsed; the walk has a
+- **Bounded work.** Input over the size cap is refused before it is parsed; a parse has a
+  limit on its CPU time, since some short lines take the parser exponential time, and can
+  overrun it by the one parser step it is in (#226); the walk has a
   node budget and a depth limit, which is checked before any scan of the tree, since the
   node budget does not count the scans (#173). Updates to the walk's assignment list, which the node
   budget does not count, never reread the records earlier commands put there (a prefix
@@ -148,8 +150,8 @@ PR number from the payload and posts a fixed comment. A change that adds an
 - **Nested walks share a budget only if the caller keeps it.** Text walked again (`bash -c
   '…'`, `eval '…'`) is a new walk with its own limits. `Walk.work` reports the nodes a walk
   used, so a caller can pass what is left as the next walk's `max_work` (#91). The size cap
-  and depth limit still apply per walk, and parsing is bounded by the size cap, not charged
-  to the node budget.
+  and depth limit still apply per walk, and parsing is bounded by the size cap and the
+  limit on its time, not charged to the node budget.
 
 "bash" here means the supported releases, today bash 5.1, 5.2 and 5.3 (the ones the
 differential test runs on).

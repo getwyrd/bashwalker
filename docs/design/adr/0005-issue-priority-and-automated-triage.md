@@ -94,7 +94,10 @@ The labels are `priority:P0` to `priority:P3`. The same table applies to every i
 
 - **Security or safety bugs get at least P1, even when `reach:adversarial`.** bashwalker's
   main threat is an adversary who writes the command line (threat model §14.3), so an
-  attacker-only misread is the case that matters most, as in nl-shell.
+  attacker-only misread is the case that matters most, as in nl-shell. A security or safety
+  bug is a `bug` about a security or safety property listed in the threat model
+  (`.oss-scanner/threat_model.md`), under the preconditions it states. Bounded work is one of
+  them, so unbounded time or memory within the limits is at least P1.
   This override does not apply to enhancements, documentation or research.
 - **`release-gating` means at least P1** for every type, whatever the table says.
 - **`accessibility` barriers get at least P2** for every type.

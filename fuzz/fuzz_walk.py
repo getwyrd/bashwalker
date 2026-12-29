@@ -24,12 +24,11 @@ sys.path.insert(0, str(Path(__file__).parents[1] / "tests"))
 with atheris.instrument_imports(include=["bashwalker"]):
     import bashwalker  # noqa: F401
 
-from invariants import check_walk  # noqa: E402
+from invariants import check_walk, to_text  # noqa: E402
 
 
 def one_input(data: bytes) -> None:
-    # Bytes that are not UTF-8 become lone surrogates, which a caller can pass in too.
-    check_walk(data.decode("utf-8", "surrogateescape"))
+    check_walk(to_text(data))
 
 
 if __name__ == "__main__":

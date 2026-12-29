@@ -185,6 +185,10 @@ request (draft proposal 0001). Releases older than 5.0 are not supported.
   precondition the caller guarantees, not a broken fact. A line that changes one of these
   settings itself makes the tree untrusted from 0.1.2 (ADR-0010, GHSA-hc72-48v8-pvg7); a way
   past that rule within the line is in scope.
+- The weekly fuzzer (`.github/workflows/fuzz.yml`, #196) publishes the line it fails on, in
+  its log and an artifact, possibly before there is a fix. That is accepted, since anyone can
+  run the same public target; SECURITY.md, "Fuzzing", says how a finding is handled. The
+  workflow has a read-only token and takes no outside input.
 - Rule 1 lists the grammar disagreements found so far; the differential test checks it
   against bash, `bash -n` and shfmt by sampling generated lines, not exhaustively. A new
   disagreement that gives a wrong fact without being flagged is in scope.

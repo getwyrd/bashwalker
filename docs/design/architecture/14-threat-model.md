@@ -183,6 +183,12 @@ inputs that hold control characters in refused lines (`test_refusals_never_quote
   fixed upstream; the exact pin limits exposure to reviewed releases. One that `walk()`
   reaches is still reported to this project (SECURITY.md), which moves the pin and
   publishes an advisory.
+- **The fuzzer's findings are public.** `fuzz.yml` fuzzes `walk()` weekly (#196) with a
+  read-only token and no outside input. The line it fails on is in the log and an artifact,
+  which anyone can read, possibly before there is a fix. This is accepted: the target is
+  public, so anyone can run it and find the same. Such a finding is handled as disclosed
+  ([SECURITY.md](../../../SECURITY.md#fuzzing)); one found outside the workflow is reported
+  privately.
 - **Run-time state.** The walker sees text, not the shell it will run in: the cwd,
   `HOME`, the current branch, defined functions and aliases are the caller's to check. For
   arithmetic this includes an integer attribute an earlier command gave a variable (every

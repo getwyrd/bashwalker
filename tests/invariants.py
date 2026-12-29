@@ -34,8 +34,22 @@ def suite_texts(max_bytes: int = 512) -> set[str]:
         for file in Path(__file__).parent.glob("test_*.py")
         for node in ast.walk(ast.parse(file.read_text(encoding="utf-8")))
         if isinstance(node, ast.Constant) and isinstance(node.value, str)
-        and 0 < len(node.value.encode("utf-8", "surrogatepass")) <= max_bytes
+        and 0 < len(to_bytes(node.value)) <= max_bytes
     }
+
+
+def to_bytes(text: str) -> bytes:
+    """The fuzzer's input for ``text``; ``to_text`` gives it back."""
+    return text.encode("utf-8", "surrogatepass")
+
+
+def to_text(data: bytes) -> str:
+    """The line for the fuzzer's bytes. Any bytes give one: those that are not UTF-8 become
+    lone surrogates, which a caller can pass in too."""
+    try:
+        return data.decode("utf-8", "surrogatepass")
+    except UnicodeDecodeError:
+        return data.decode("utf-8", "surrogateescape")
 
 
 # Construct words that may match more than their own text (`=~`, or any pattern under

@@ -214,10 +214,12 @@ inputs that hold control characters in refused lines (`test_refusals_never_quote
   its generator does not produce can still be missing, and on
   generated lines it does not compare stdin, redirect or assignment facts; stdin is compared
   on a fixed list of lines, the others only by the unit tests.
-- **Execution preconditions (§3.2).** The facts hold for a line run on its own in a new shell the caller starts for it, `env -i VAR=… bash --norc --noprofile -c "$line"`: a bash built without `--enable-strict-posix-default`, no other option flags, not started as `sh`, with messages in the C locale (`LC_ALL` unset or `C`, and `LC_MESSAGES=C`) so `$"…"` is not translated, and none of the caller's variables one bash runs as code or reads as options (`PS0`–`PS4`, `PROMPT_COMMAND`, `BASH_ENV`, `ENV`, `MAILPATH`, `FCEDIT`, `EDITOR`, `BASHOPTS`, `SHELLOPTS`, `POSIXLY_CORRECT`, `BASH_COMPAT`, `histchars`, `BASH_XTRACEFD`) or an exported function (`BASH_FUNC_…`). Such a shell has history expansion, POSIX mode, `keyword` and alias expansion off, `interactive_comments` on, every other option at bash's default, and no function, alias or trap. A shell that has already run another line carries that line's state into the next (functions, aliases, options, traps, `exec` redirections, variables, the working directory), which the next walk does not see; for such a shell, or an interactive one with startup files, the facts do not hold. An interactive shell with history expansion on can rewrite `!` words
-  that `walk()` reports as literal. From 0.1.2 a line that changes one of these settings
-  itself makes the tree untrusted (ADR-0010). `terminal` stdin is the stdin the caller gave that bash; a
-  caller that runs the line with piped stdin treats `terminal` as a pipe.
+- **Execution preconditions.** The facts hold for a line run on its own in a new shell the
+  caller starts for it, under the preconditions listed in
+  [§3.2](03-context-and-scope.md#preconditions-for-the-facts). A caller that runs lines in a
+  shell that outlives them, or in an interactive one, or with a piped stdin it does not
+  account for, gets no guarantee. A line that changes one of these settings itself is
+  untrusted (ADR-0010).
 - **Bash releases outside 5.1–5.3 are not covered.** Their facts can differ (architecture
   §1.5); a caller whose bash is older or newer gets no guarantee. Bash 5.0 is planned (#29);
   releases older than 5.0 will not be supported. Draft proposal 0001

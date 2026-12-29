@@ -444,6 +444,18 @@ def test_a_lone_dollar_hides_no_command(text, commands):
     assert check(text) == []
 
 
+@pytest.mark.parametrize("text", [
+    'echo "$x $(date)"', 'echo " $(date)"', 'echo "$(date) $(ls -l)"', 'echo "$x `date`"',
+    'git commit -m "$x $(date)"', 'echo "$x\t${y:-$(date)}"', 'printf %s "${x} $((1 + 2))"',
+])
+def test_a_blank_before_an_expansion_in_double_quotes_hides_no_command(text):
+    """#203: trusted, and every command is reported."""
+    walked = bashwalker.walk(text)
+    assert walked.untrusted == ()
+    assert len(walked.invocations) == len(oracle.reprint_commands(text))
+    assert check(text) == []
+
+
 # Lines with line continuations, which the walker removes before parsing (#118, proposal
 # 0002). They are untrusted, so the generated-lines test skips them; here each simple
 # command's words, as the walker reads them, must be bash's, one for one. No word here

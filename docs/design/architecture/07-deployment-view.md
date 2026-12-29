@@ -46,8 +46,12 @@ Each job gets only the permissions it needs; only `publish` can reach PyPI and o
 and the `pypi` environment. A caller can check a file with
 `gh attestation verify <file> --repo getwyrd/bashwalker`.
 
-The package runs wherever its two dependencies have wheels: tree-sitter 0.27.0 (a native
-extension) and tree-sitter-bash 0.25.1 (the compiled grammar). It runs inside the caller's
+The package runs wherever its two dependencies have wheels: tree-sitter (a native extension)
+and tree-sitter-bash (the compiled grammar). Each release pins both exactly, and the pins
+differ between releases: 0.1.5 needs tree-sitter 0.26.1, 0.3.1 needs 0.27.0. The pins of the
+release you install are in its metadata (`requires_dist` in
+`https://pypi.org/pypi/bashwalker/X.Y.Z/json`); the versions this document names elsewhere
+(§2.1, §3.1) are those on `main`, for the next release. bashwalker runs inside the caller's
 process and starts nothing. CI tests it on Linux.
 
 ## 7.2 Test matrix

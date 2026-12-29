@@ -35,7 +35,14 @@ from bashwalker.checks import (
     _skip_prefixes,
     _time_reserved,
 )
-from bashwalker.grammar import _iter_nodes, _lenient, _node_text, _opening, parse_source
+from bashwalker.grammar import (
+    _iter_nodes,
+    _join_touching,
+    _lenient,
+    _node_text,
+    _opening,
+    parse_source,
+)
 from bashwalker.words import _NAME, _is_descriptor_token, lex_word, make_word
 
 _INT_CONSTANT = re.compile(r"(?<![\w$])(?:0[xX][0-9A-Fa-f]+|[0-9]+#[0-9A-Za-z@_]+|[0-9]+)(?![\w#])")
@@ -77,15 +84,10 @@ def _name_words(node: tree_sitter.Node) -> list[tuple[int, str, bool, str]]:
     expands nothing in it but its brackets: an element name like `a[0]` is a name, not a
     glob. The source as written comes last."""
     groups: list[tuple[int, str]] = []
-    end = None
-    for k, child in enumerate(_word_children(node)):
-        text = _node_text(child)
-        if groups and end == child.start_byte:
-            first, previous = groups.pop()
-            groups.append((first, previous + text))
-        else:
-            groups.append((k, text))
-        end = child.end_byte
+    first = 0
+    for word in _join_touching(_word_children(node)):
+        groups.append((first, "".join(map(_node_text, word))))
+        first += len(word)
     result = []
     for first, source in groups:
         text, causes = lex_word(source)
@@ -110,15 +112,9 @@ def _unproven_compound_keys(array: tree_sitter.Node) -> bool:
     Bash reads an element that starts with an unquoted `[` and holds a `=` as `[key]=v`,
     the key up to the matching `]`; the key is read from the source as written, so any
     quote, expansion or nested bracket in it counts as not proven (`[${X:-1]x}]=v`)."""
-    elements: list[str] = []
-    end = None
-    for piece in array.named_children:  # `[b[0]+$1]=1` parses as several touching pieces
-        if elements and piece.start_byte == end:
-            elements[-1] += _node_text(piece)
-        else:
-            elements.append(_node_text(piece))
-        end = piece.end_byte
-    for text in elements:
+    # `[b[0]+$1]=1` parses as several touching pieces.
+    for element in _join_touching(array.named_children):
+        text = "".join(map(_node_text, element))
         if text.startswith("["):
             # `[0]=v`; anything else that starts with `[` may be a key bash reads up to
             # its matching `]`, across nested brackets, quotes or spaces (`[ X ]=1`).

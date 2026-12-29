@@ -4,6 +4,7 @@ facts of Rule 3."""
 from __future__ import annotations
 
 import bisect
+import itertools
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -62,11 +63,13 @@ from bashwalker.grammar import (
     _exact,
     _heredoc_runs,
     _is_bracket_test,
+    _is_whole_word,
     _iter_nodes,
+    _join_touching,
     _lenient,
     _metachar_or_edge,
     _opening,
-    _touch,
+    _span,
     _unescaped_metachar,
     named_kinds,
 )
@@ -319,6 +322,24 @@ def _consumed(stdin: Stdin, substituted: bool) -> Stdin:
     return stdin
 
 
+def _perform_redirects(
+    walker: Walker, nodes, ctx: Ctx, depth: int
+) -> tuple[list[Redirect], Stdin]:
+    """The records of the redirects ``nodes`` and the stdin after them. bash performs them
+    left to right and expands each just before, so a substitution in one reads the stdin
+    the earlier ones set (`: </x >"$(bash)"` runs /x)."""
+    records: list[Redirect] = []
+    stdin = ctx.stdin
+    for node in nodes:
+        before = walker.substitutions
+        visited = walker.visit(node, replace(ctx, stdin=stdin), depth + 1)
+        stdin = _consumed(stdin, walker.substitutions != before)
+        for record in visited:
+            records.append(record)
+            stdin = _stdin_after(record, stdin)
+    return records, stdin
+
+
 def _apply_compound(walker: Walker, bound: tuple, ctx: Ctx, depth: int) -> Ctx:
     """Redirects on a compound command: record them, and let them set the stdin the
     commands inside inherit.
@@ -326,14 +347,7 @@ def _apply_compound(walker: Walker, bound: tuple, ctx: Ctx, depth: int) -> Ctx:
     A literal feed is never passed on: the commands inside share it, so one can consume
     part of it before the next reads (``{ read -N 1 s; bash; } <<<'#cmd'`` gives ``bash``
     ``cmd``), and a loop reads on where the last pass stopped. They get ``unknown``."""
-    stdin = ctx.stdin
-    for node in bound:
-        # Each redirect's substitutions read the stdin the earlier ones set.
-        before = walker.substitutions
-        visited = walker.visit(node, replace(ctx, stdin=stdin), depth + 1)
-        stdin = _consumed(stdin, walker.substitutions != before)
-        for record in visited:
-            stdin = _stdin_after(record, stdin)
+    _, stdin = _perform_redirects(walker, bound, ctx, depth)
     if stdin.kind == "literal":
         stdin = UNKNOWN
     return replace(ctx, stdin=stdin)
@@ -378,33 +392,27 @@ def _bracket_words(
     """The byte spans of the words bash splits a `[ … ]` test into, from `[` to `]`, or
     None when the tree holds a node the walker does not know there. Tokens in ``skip``
     (a loose `<`/`>` and its target) are not words; their spans go to ``skipped``."""
-    pieces: list[tuple[int, int]] = []
+    pieces: list[tree_sitter.Node] = []
     stack = list(node.children)  # iterative, as in `_bracket_operators`
     while stack:
         n = stack.pop()
         if n.id in skip:
             skipped.append((n.start_byte, n.end_byte))
         elif not n.is_named or n.type in _TEST_WORDS:
-            pieces.append((n.start_byte, n.end_byte))
+            pieces.append(n)
         elif n.type == "extglob_pattern":
             # The right side of `==`/`!=` (`[ a == b* ]`): one word to bash, unless the
             # grammar read it across an unescaped metacharacter: whitespace ends the word,
             # and `(`, `|` and the like are shell syntax (`[ x == a(b) ]` is an error).
             if _unescaped_metachar(n.text):
                 return None
-            pieces.append((n.start_byte, n.end_byte))
+            pieces.append(n)
         elif n.type in _TEST_EXPRESSIONS:
             stack.extend(n.children)
         else:
             return None
-    # Pieces with no space between them are one bash word (`a"b"`), as in `_simple`.
-    words: list[list[int]] = []
-    for start, end in sorted(pieces):
-        if words and _touch(words[-1][1], start):
-            words[-1][1] = end
-        else:
-            words.append([start, end])
-    return [(start, end) for start, end in words]
+    pieces.sort(key=lambda n: (n.start_byte, n.end_byte))
+    return [_span(word) for word in _join_touching(pieces)]
 
 
 def _test_command(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
@@ -467,16 +475,10 @@ def _test_command(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ())
         words[0] = Word(text="[", literal=True, source="[")
     walker.layer.words.extend(words)
 
-    records: list[Redirect] = []
-    stdin = ctx.stdin
-    for child in sorted(bound, key=lambda n: n.start_byte):
-        before = walker.substitutions
-        visited = walker.visit(child, replace(ctx, stdin=stdin, command_stdin=ctx.stdin),
-                               depth + 1)
-        stdin = _consumed(stdin, walker.substitutions != before)
-        for record in visited:
-            records.append(record)
-            stdin = _stdin_after(record, stdin)
+    records, stdin = _perform_redirects(
+        walker, sorted(bound, key=lambda n: n.start_byte),
+        replace(ctx, command_stdin=ctx.stdin), depth,
+    )
     if any(r.operator in INPUT_OPERATORS or r.operator == "<>" for r in loose):
         stdin = UNKNOWN  # a loose `<` inside the test reads a file the tree does not give
     walker.add_invocation(
@@ -501,18 +503,14 @@ _PATTERN_OPERATORS = ("==", "=", "!=")
 def _publish(walker: Walker, pieces: list[tuple[tree_sitter.Node, str]]) -> None:
     """Record the words bash reads from ``pieces`` (node, role) as ``ConstructWord``s.
     Pieces of one role with no space between them are one bash word, as in `_simple`."""
-    groups: list[list] = []
-    for node, role in sorted(pieces, key=lambda p: p[0].start_byte):
-        if node.type == "comment":
-            continue
-        if (groups and _touch(groups[-1][1], node.start_byte)
-                and groups[-1][2] == role):
-            groups[-1][1] = node.end_byte
-        else:
-            groups.append([node.start_byte, node.end_byte, role])
-    for start, end, role in groups:
-        if not (_metachar_or_edge(walker.source, start - 1)
-                and _metachar_or_edge(walker.source, end)):
+    pieces = sorted((p for p in pieces if p[0].type != "comment"), key=lambda p: p[0].start_byte)
+    words = [
+        (_span(word), role)
+        for role, run in itertools.groupby(pieces, key=lambda p: p[1])
+        for word in _join_touching(node for node, _ in run)
+    ]
+    for (start, end), role in words:
+        if not _is_whole_word(walker.source, start, end):
             # `case x in a\|b)` and `for f in x<CR>y`: one word to bash, two pieces in the
             # tree.
             walker.note_untrusted(reasons.CONSTRUCT_WORD_SPLIT)
@@ -717,13 +715,10 @@ def _test_words_split(
     and that no word-level node holds an unquoted character that ends a word there."""
     source = walker.source
     operator_ends = {first.id: end for end, first in sides}
-    # Where the word each piece belongs to ends: pieces with no gap are one word (`"d"e`).
-    # One pass from the back, so a long test stays linear (Rule 5, #82).
-    word_ends = [0] * len(found)
-    for i in range(len(found) - 1, -1, -1):
-        n = found[i][0]
-        adjacent = i + 1 < len(found) and found[i + 1][0].start_byte == n.end_byte
-        word_ends[i] = word_ends[i + 1] if adjacent else n.end_byte
+    # Where the word each piece belongs to ends.
+    word_ends = [
+        word[-1].end_byte for word in _join_touching(n for n, _ in found) for _ in word
+    ]
     for i, (n, role) in enumerate(found):
         end = word_ends[i]
         if n.id in operator_ends:
@@ -1079,7 +1074,7 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
             continue
         end, k = owner.end_byte, bisect.bisect_left(starts, owner.end_byte)
         chain = []
-        while k < len(pieces_after) and _touch(end, pieces_after[k].start_byte):
+        while k < len(pieces_after) and pieces_after[k].start_byte == end:
             chain.append(pieces_after[k])
             end = pieces_after[k].end_byte
             k += 1
@@ -1102,18 +1097,15 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
             # the first other word is the command. A shell word may be several nodes
             # (`B=z\<nl>p`), so the touching nodes are grouped first, and a group is taken
             # only once its whole text is an assignment bash reads (#113).
-            ordered = sorted(word_nodes, key=lambda n: n.start_byte)
-            k = 0
-            while k < len(ordered) and ordered[k].is_named:
-                j = k + 1
-                while j < len(ordered) and _touch(ordered[j - 1].end_byte, ordered[j].start_byte):
-                    j += 1
-                if not _is_late_prefix(walker, ordered[k].start_byte, ordered[j - 1].end_byte):
+            word_nodes.sort(key=lambda n: n.start_byte)
+            assigning = 0
+            for word in _join_touching(word_nodes):
+                if not (word[0].is_named and _is_late_prefix(walker, *_span(word))):
                     break
-                late_prefix.append((ordered[k].start_byte, ordered[j - 1].end_byte))
-                unread.extend(ordered[k:j])
-                k = j
-            word_nodes = ordered[k:]
+                late_prefix.append(_span(word))
+                unread.extend(word)
+                assigning += len(word)
+            word_nodes = word_nodes[assigning:]
             has_name = bool(word_nodes)
         for r in redirect_nodes:
             if r.id in tails:
@@ -1196,12 +1188,7 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
         # An operand that is not one `variable_assignment` node is still read by bash
         # as `name=value` after quote removal (`export 'SUDO_PROMPT=x'`). Pieces with no
         # space between them are one bash word (`export S'UDO_PROMPT'=x`).
-        operands: list[list] = []
-        for child in sorted(word_nodes, key=lambda n: n.start_byte):
-            if operands and _touch(operands[-1][-1].end_byte, child.start_byte):
-                operands[-1].append(child)
-            else:
-                operands.append([child])
+        operands = _join_touching(sorted(word_nodes, key=lambda n: n.start_byte))
         # A `variable_assignment` that is only part of the operand
         # (`export FOO=x\<newline>y`, #55) recorded a value bash does not assign: the
         # operand's one record takes the place of its pieces' own, at its first piece and
@@ -1256,19 +1243,9 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
             ]
     for child in others + unread + [w for w in fd_words if w.is_named]:
         walker.visit(child, ctx, depth + 1)
-    # bash performs redirects left to right and expands each just before, so a
-    # substitution in one reads the stdin the earlier ones set (`: </x >"$(bash)"` runs
-    # /x).
-    records: list[Redirect] = []
-    redirect_stdin = ctx.stdin
-    for child in redirect_nodes:
-        before = walker.substitutions
-        redirect_ctx = replace(ctx, stdin=redirect_stdin, command_stdin=ctx.stdin)
-        visited = walker.visit(child, redirect_ctx, depth + 1)
-        redirect_stdin = _consumed(redirect_stdin, walker.substitutions != before)
-        for record in visited:
-            records.append(record)
-            redirect_stdin = _stdin_after(record, redirect_stdin)
+    records, stdin = _perform_redirects(
+        walker, redirect_nodes, replace(ctx, command_stdin=ctx.stdin), depth
+    )
     # Words the grammar put after a redirect target are the command's (`cat <a b`).
     recovered: list[tuple[int, int]] = []
     for record in records:
@@ -1297,16 +1274,11 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
     # Words: tree-sitter splits some bash words in two (`$"x"`); join pieces with no
     # space between them, as bash does.
     words: list[Word] = []
-    groups: list[list[int]] = []
-    if keyword is not None:
-        # A continuation can run the keyword on into the next word (`export\<newline>foo`
-        # runs `exportfoo`, #55).
-        groups.append([keyword.start_byte, keyword.end_byte])
-    for child in sorted(word_nodes + others, key=lambda n: n.start_byte):
-        if groups and _touch(groups[-1][1], child.start_byte):
-            groups[-1][1] = child.end_byte
-        else:
-            groups.append([child.start_byte, child.end_byte])
+    # A continuation can run the keyword on into the next word (`export\<newline>foo` runs
+    # `exportfoo`, #55).
+    pieces = [keyword] if keyword is not None else []
+    pieces += sorted(word_nodes + others, key=lambda n: n.start_byte)
+    groups = [_span(word) for word in _join_touching(pieces)]
     # With the keyword run on into another word the command is no declaration, unless what
     # follows adds nothing (`export""`) or may expand to nothing (`export$x`, #115).
     not_declaring = False
@@ -1315,7 +1287,7 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
         not_declaring = (
             _reads_as_written(joined_word) and joined_word.text != walker.read(keyword)
         )
-    groups.extend([start, end] for start, end in recovered)
+    groups.extend(recovered)
     groups.sort()
     for start, end in groups:
         words.append(make_word(walker.written_span(start, end)))
@@ -1398,7 +1370,6 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
             if match and not _NUMBER_SUBSCRIPT.fullmatch(match.group(1)):
                 walker.note_untrusted(reasons.UNSET_SUBSCRIPT)
 
-    stdin = redirect_stdin
     walker.add_invocation(
         node,
         Invocation(
@@ -1661,12 +1632,7 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
     # Destinations with no space between them are one bash word; the first such word is
     # the target and every later one is a word of the command (`cat <a b` reads `a` and
     # passes `b`). A close (`>&-`) has none.
-    spans: list[list[int]] = []
-    for t in targets:
-        if spans and _touch(spans[-1][1], t.start_byte):
-            spans[-1][1] = t.end_byte
-        else:
-            spans.append([t.start_byte, t.end_byte])
+    spans = [_span(word) for word in _join_touching(targets)]
     if operator in (">&-", "<&-"):
         # A close has no target, but the grammar hangs the next word under it, which bash
         # passes to the command (`0>&- y`) or reads as an assignment (`FOO=x 0>&- BAR=x`).
@@ -1742,7 +1708,7 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
     nested: list[Redirect] = []
     nested_substitutions = False
     piped = False
-    arguments: list[list[int]] = []  # words of the command after the delimiter
+    argument_nodes: list[tree_sitter.Node] = []  # of the words of the command after the delimiter
     for i, child in enumerate(node.children):
         fname = node.field_name_for_child(i)
         if not child.is_named:
@@ -1771,10 +1737,7 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
             # Its words are the command's (`cat <<E x y` runs `cat x y`), as after a file
             # redirect's target; pieces with no space between them are one word (#74).
             if fname == "argument" and not piped:
-                if arguments and _touch(arguments[-1][1], child.start_byte):
-                    arguments[-1][1] = child.end_byte
-                else:
-                    arguments.append([child.start_byte, child.end_byte])
+                argument_nodes.append(child)
             # What follows the command (`&& b`) reads the shell's stdin, which the redirects
             # of the command before it do not change (`a <<<x <<E && b`).
             after = ctx.stdin if ctx.stdin.kind == "terminal" else UNKNOWN
@@ -1814,9 +1777,9 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
         heredoc_operator=True,
         start=walker.position(node.start_byte),
     )
-    if arguments:
-        if not all(_metachar_or_edge(walker.source, a - 1) and _metachar_or_edge(walker.source, b)
-                   for a, b in arguments):
+    if argument_nodes:
+        arguments = [_span(word) for word in _join_touching(argument_nodes)]
+        if not all(_is_whole_word(walker.source, a, b) for a, b in arguments):
             # `<<E a<CR>b`: one word to bash, two pieces in the tree.
             walker.note_untrusted(reasons.HEREDOC_ARGUMENT_SPLIT)
         walker.operands[id(record)] = _redirect_operands(

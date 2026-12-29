@@ -4,7 +4,7 @@ and helpers that read a node or the bytes around it."""
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 
 import tree_sitter
 import tree_sitter_bash
@@ -69,12 +69,22 @@ def _lenient(raw: bytes) -> str:
     return raw.decode("utf-8", "replace")
 
 
-def _touch(end: int, start: int) -> bool:
-    """Whether a piece ending at ``end`` and one starting at ``start`` are one bash word:
-    nothing between them, where the grammar splits a word bash reads whole
-    (`A=(x)y`). Line continuations are removed before parsing (#118), so none lies
-    between the pieces of a word the walker reads."""
-    return end == start
+def _join_touching(nodes: Iterable[tree_sitter.Node]) -> list[list[tree_sitter.Node]]:
+    """``nodes``, in source order, grouped into the words bash reads: pieces with nothing
+    between them are one word, which the grammar splits (`A=(x)y`, `a"b"`). Line
+    continuations are removed before parsing (#118), so none lies between the pieces."""
+    groups: list[list[tree_sitter.Node]] = []
+    for node in nodes:
+        if groups and groups[-1][-1].end_byte == node.start_byte:
+            groups[-1].append(node)
+        else:
+            groups.append([node])
+    return groups
+
+
+def _span(pieces: list[tree_sitter.Node]) -> tuple[int, int]:
+    """Where the word that ``pieces`` make up starts and ends."""
+    return pieces[0].start_byte, pieces[-1].end_byte
 
 
 def _opening(source: bytes, node: tree_sitter.Node) -> int:
@@ -172,6 +182,12 @@ def _metachar_or_edge(source: bytes, index: int) -> bool:
     if index < 0 or index >= len(source):
         return True
     return source[index] in _METACHARS and not _escaped(source, index)
+
+
+def _is_whole_word(source: bytes, start: int, end: int) -> bool:
+    """Whether bash starts a word at ``start`` and ends one at ``end``, where the grammar
+    does."""
+    return _metachar_or_edge(source, start - 1) and _metachar_or_edge(source, end)
 
 
 def _unescaped_metachar(text: bytes, allowed: frozenset = frozenset()) -> bool:

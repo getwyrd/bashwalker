@@ -24,10 +24,10 @@ from bashwalker.grammar import (
     _heredoc_runs,
     _is_arithmetic,
     _is_bracket_test,
+    _is_whole_word,
     _iter_nodes,
     _joined_across_lines,
     _lenient,
-    _metachar_or_edge,
     _node_text,
     _opening,
     _quoted_heredoc,
@@ -331,9 +331,8 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
             # `cat >` then a new line `y`: bash reports a syntax error at the newline; the
             # grammar takes `y` as the target.
             note(reasons.REDIRECT_ACROSS_LINES)
-        if _is_bracket_test(node) and not (
-            _metachar_or_edge(source, node.start_byte - 1)
-            and _metachar_or_edge(source, node.end_byte)
+        if _is_bracket_test(node) and not _is_whole_word(
+            source, node.start_byte, node.end_byte
         ):
             # `[ x ]1<&2`: bash reads `]1` as one word and `<&2` as a redirect of fd 0;
             # the grammar ends the test at `]` and gives the `1` to the redirect.

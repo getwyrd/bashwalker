@@ -36,7 +36,6 @@ from bashwalker.checks import (
     _time_reserved,
 )
 from bashwalker.facts import (
-    DEFAULT_LIMITS,
     PIPE,
     UNKNOWN,
     Assignment,
@@ -60,6 +59,7 @@ from bashwalker.grammar import (
     _PLAIN_DELIMITER,
     _QUOTED_DELIMITER,
     _TEST_EXPRESSIONS,
+    _Scan,
     _escaped,
     _exact,
     _heredoc_runs,
@@ -143,7 +143,8 @@ class Walker:
         self,
         source: bytes,
         layer: Walk,
-        limits: Limits = DEFAULT_LIMITS,
+        limits: Limits,
+        scan: _Scan,
         written: bytes | None = None,
         removed: list[int] | None = None,
     ) -> None:
@@ -157,6 +158,7 @@ class Walker:
         self.removed = removed or []
         self.layer = layer
         self.limits = limits
+        self.scan = scan
         self.visits: dict[tuple[int, int, int], int] = {}
         self.work = 0
         self.heredoc_runs = _heredoc_runs(source)
@@ -209,7 +211,7 @@ class Walker:
 
     def add_invocation(self, node: tree_sitter.Node, invocation: Invocation, ctx: Ctx) -> None:
         self.layer.invocations.append(invocation)
-        self.spans.append((node.start_byte, node.end_byte, _may_rerun(node)))
+        self.spans.append((node.start_byte, node.end_byte, _may_rerun(node, self.scan)))
         self.shell_of.append(ctx.shell)
         if _exec_changes_stdin(invocation):
             self.stdin_changes(node, ctx)
@@ -441,7 +443,7 @@ def _test_command(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ())
     recorded as loose (Rule 1 also marks it). ``[[ … ]]`` is a keyword: no Invocation."""
     loose: list[Redirect] = []
     skip: set[int] = set()
-    for token in _bracket_redirects(node):
+    for token in _bracket_redirects(node, walker.scan):
         after = token.next_sibling
         end = after.end_byte if after is not None else token.end_byte
         skip.add(token.id)
@@ -921,7 +923,9 @@ def _heredoc_text(walker: Walker, body: tree_sitter.Node) -> str:
     """A here-doc body as bash reads it: from the line after the operator's to the
     delimiter line. The grammar's body node starts at its first non-blank character, so
     the start is taken from the source (Rule 1 checks that only blank space is between)."""
-    start = _heredoc_start(body.parent, walker.source) if body.parent is not None else None
+    start = None
+    if body.parent is not None:
+        start = _heredoc_start(body.parent, walker.source, walker.scan)
     if start is None or start > body.start_byte:
         start = body.start_byte
     return walker.written_span(start, body.end_byte)
@@ -1841,7 +1845,7 @@ def _check_walk(tree: tree_sitter.Tree, walker: Walker) -> None:
     invocation per simple command node and per `[ … ]` test."""
     named = 0
     simple = 0
-    for node in _iter_nodes(tree.root_node):
+    for node in _iter_nodes(tree.root_node, walker.scan):
         if not node.is_named:
             continue
         named += 1

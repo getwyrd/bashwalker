@@ -593,7 +593,8 @@ def test_double_quoted_backticks_are_found_in_one_pass():
     # substitution.)
     tree = parse_source(b'echo "`a`" `b` "$(echo `c`)" "${x:+`d "e"`}"')
     marked = {
-        n.text for n in _iter_nodes(tree.root_node) if n.id in _double_quoted_backticks(tree.root_node)
+        n.text for n in _iter_nodes(tree.root_node, grammar._Scan(1000))
+        if n.id in _double_quoted_backticks(tree.root_node, grammar._Scan(1000))
     }
     assert marked == {b"`a`", b'`d "e"`'}
 
@@ -2896,6 +2897,39 @@ def test_rule5_the_parse_budget_is_the_callers():
     assert seen == [7, 7]
 
 
+def test_rule5_the_scans_outside_the_walk_are_bounded(monkeypatch):
+    # Each test and each arithmetic expression is searched for what is inside it, so
+    # nesting them made these scans quadratic; `max_work` counts the walk only (#191).
+    for unit, close in (("[ $(( $(", ") )) ]"), ("[ $(", ") ]")):
+        line = unit * 25 + "x;" * 3000 + close * 25
+        with pytest.raises(bashwalker.ParseRefused, match="^scan budget exceeded$"):
+            bashwalker.walk(line)
+    # So are the climbs from a node to those above it.
+    climbs = "$(" * 60 + "x;" * 1500 + ")" * 60
+    with pytest.raises(bashwalker.ParseRefused, match="^scan budget exceeded$"):
+        bashwalker.walk(climbs, bashwalker.Limits(max_depth=300, max_work=1 << 20))
+    plus = "echo $((" + "1+" * 400 + "1))"
+    assert bashwalker.walk(plus, bashwalker.Limits(max_depth=500)).untrusted == ()
+
+    # The limit grows with the line, so one that is only long is not refused.
+    wide = bashwalker.Limits(max_input_bytes=1 << 20, max_work=1 << 20)
+    for unit in ("[ -n x ]; ", "a\\\nb; ", "$(( 1 + 2 )); "):
+        for count in (1, 5000):
+            bashwalker.walk(unit * count, wide)
+    bashwalker.walk("")
+
+    # The scans of one walk share the count.
+    counts = []
+
+    def scan(size):
+        counts.append(grammar._Scan(size))
+        return counts[-1]
+
+    monkeypatch.setattr(core, "_Scan", scan)
+    bashwalker.walk("a\\\nb $(( 1 )); [ x ]")
+    assert len(counts) == 1
+
+
 def test_rule5_oversized_text_is_refused_before_encoding():
     class Huge(str):
         def encode(self, *args, **kwargs):
@@ -2929,9 +2963,9 @@ def test_rule5_deep_nesting_is_refused_before_any_scan(monkeypatch, opening, clo
     n = 8100 // len(opening + closing)
     inner = "" if opening[-1] in "(\n" else "a"
     scanned = []
-    real = core.untrusted_features
+    real = core._untrusted_features
     monkeypatch.setattr(
-        core, "untrusted_features", lambda *a: scanned.append(1) or real(*a)
+        core, "_untrusted_features", lambda *a: scanned.append(1) or real(*a)
     )
     start = time.perf_counter()
     with pytest.raises(bashwalker.ParseRefused, match="nesting too deep"):
@@ -2955,7 +2989,7 @@ def test_rule5_the_early_depth_check_refuses_nothing_the_walk_accepts(monkeypatc
                     yield False
 
     early = list(outcomes())
-    monkeypatch.setattr(core, "_refuse_deep", lambda tree, max_depth: None)
+    monkeypatch.setattr(core, "_refuse_deep", lambda *args: None)
     assert early == list(outcomes())
 
 

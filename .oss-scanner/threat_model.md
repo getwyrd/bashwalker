@@ -142,7 +142,8 @@ PR number from the payload and posts a fixed comment. A change that adds an
   limit on its CPU time, since some short lines take the parser exponential time, and can
   overrun it by the one parser step it is in (#226); the walk has a
   node budget and a depth limit, which is checked before any scan of the tree, since the
-  node budget does not count the scans (#173). Updates to the walk's assignment list, which the node
+  node budget does not count the scans (#173); the scans have a count of their own, 64
+  nodes per byte of the line (#191). Updates to the walk's assignment list, which the node
   budget does not count, never reread the records earlier commands put there (a prefix
   made `standalone`, a `declare -p` dropping its records). Nested `declare -p` commands
   each reread their own substitutions' records, so that work is bounded by the records

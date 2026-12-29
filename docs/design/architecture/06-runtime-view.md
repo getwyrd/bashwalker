@@ -64,6 +64,7 @@ untrusted.
   - input over `max_input_bytes`, checked before parsing;
   - a parse over `max_parse_seconds` of CPU time;
   - a walk over `max_work` nodes or `max_depth` levels;
+  - scans of the tree outside the walk over 64 nodes per byte of the line;
   - a node the walk did not visit;
   - a word the grammar cut inside a character, which only a lone surrogate or a NUL near one
     is known to cause (#214);

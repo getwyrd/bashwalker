@@ -6,7 +6,8 @@ import re
 
 import tree_sitter
 
-from bashwalker.arithmetic import UNPROVEN_ARITHMETIC, _pure, _word_children
+from bashwalker import reasons
+from bashwalker.arithmetic import _pure, _word_children
 from bashwalker.checks import _time_reserved
 from bashwalker.grammar import (
     ERROR_KIND,
@@ -250,7 +251,7 @@ def _misplaced_heredoc(redirect: tree_sitter.Node, source: bytes) -> str | None:
         return None
     first = body.start_byte if body is not None else end.start_byte
     if first < start or source[start:first].strip(b" \t\n"):
-        return "here-doc body the parser did not place where bash reads it"
+        return reasons.HEREDOC_BODY_MISPLACED
     delimiter = lex_word(_exact(parts["heredoc_start"].text))[0]
     lines = _exact(source[start : end.start_byte]).split("\n")
     if (
@@ -259,7 +260,7 @@ def _misplaced_heredoc(redirect: tree_sitter.Node, source: bytes) -> str | None:
         or _exact(end.text) != delimiter
         or delimiter in lines[:-1]
     ):
-        return "here-doc delimiter line bash does not end the body on"
+        return reasons.HEREDOC_END
     return None
 
 
@@ -277,13 +278,13 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
     in_quotes = _double_quoted_backticks(root) if b"`" in source and b'\\"' in source else set()
     for node in _iter_nodes(root):
         if node.is_error or node.type == ERROR_KIND:
-            note("syntax error")
+            note(reasons.SYNTAX_ERROR)
         if node.is_missing:
-            note("missing token")
+            note(reasons.MISSING_TOKEN)
         if node.type == "heredoc_start":
             text = _exact(node.text)
             if not (_PLAIN_DELIMITER.fullmatch(text) or _QUOTED_DELIMITER.fullmatch(text)):
-                note("here-doc delimiter is not a plain or fully quoted word")
+                note(reasons.HEREDOC_DELIMITER)
         if node.type == "heredoc_redirect":
             heredocs.append(node)
             misplaced = _misplaced_heredoc(node, source)
@@ -295,74 +296,74 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
         if body is not None:
             start, end = body
             if b"\\`" in source[start:end]:
-                note("backtick substitution nested in a backtick substitution")
+                note(reasons.BACKTICK_NESTED)
             escape = _BACKTICK_ESCAPE_QUOTED if node.id in in_quotes else _BACKTICK_ESCAPE
             if escape.search(source, start, end):
                 # In backticks bash drops the backslash of `\$`, `\\` and `\<newline>` before
                 # it parses the command, also inside single quotes there; the grammar
                 # parses the text as written (`` `printf %s 'a\\b'` `` passes `a\b`, #122).
                 # In double quotes `\"` loses its backslash too (`"`printf %s 'a\"b'`"`).
-                note("backslash bash removes in a backtick substitution before parsing it")
+                note(reasons.BACKTICK_BACKSLASH)
             if re.search(rb"(?<!\\)`", source[start:end]):
                 # An unescaped backtick cannot be inside one: the grammar merged two
                 # (`` `id` `rm x` `` parses as one substitution running "id` `rm").
-                note("backtick substitutions the parser merged into one")
+                note(reasons.BACKTICKS_MERGED)
         if node.type == "heredoc_body" and b"`" in node.text and not _quoted_heredoc(node):
-            note("backtick in an unquoted here-doc body")
+            note(reasons.HEREDOC_BACKTICK)
         if not node.is_named and node.type == "<<-":
-            note("here-doc with <<-")
+            note(reasons.HEREDOC_DASH)
         if (node.type == "negated_command" and node.parent is not None
                 and node.parent.type == "pipeline" and node.prev_sibling is not None):
             # bash takes `!` only where a pipeline starts: `a | ! b` is a syntax error.
-            note("`!` after a pipe")
+            note(reasons.BANG_AFTER_PIPE)
         if node.type == "word" and re.search(rb"(?<!\\)[ \t\n]", node.text):
             # An unquoted word cannot hold unescaped whitespace: the grammar read two
             # words as one (`inside [ ]` gives the single word "[ ]").
-            note("word the parser read across whitespace")
+            note(reasons.WORD_ACROSS_WHITESPACE)
         if _dollar_read_across_blank(node):
-            note("lone `$` the parser joined to the word after it")
+            note(reasons.DOLLAR_JOINED)
         if node.type in SIMPLE_KINDS and _joined_across_lines(node):
-            note("command the parser continued across a line break")
+            note(reasons.COMMAND_ACROSS_LINES)
         if _bracket_redirects(node):
-            note("'<' or '>' inside [ ], which bash reads as a redirection")
+            note(reasons.BRACKET_REDIRECT)
         if node.type in ("file_redirect", "herestring_redirect") and _joined_across_lines(node):
             # `cat >` then a new line `y`: bash reports a syntax error at the newline; the
             # grammar takes `y` as the target.
-            note("redirect the parser continued across a line break")
+            note(reasons.REDIRECT_ACROSS_LINES)
         if _is_bracket_test(node) and not (
             _metachar_or_edge(source, node.start_byte - 1)
             and _metachar_or_edge(source, node.end_byte)
         ):
             # `[ x ]1<&2`: bash reads `]1` as one word and `<&2` as a redirect of fd 0;
             # the grammar ends the test at `]` and gives the `1` to the redirect.
-            note("word joined to the [ or ] of a [ ] test")
+            note(reasons.BRACKET_JOINED)
         if _bracket_operators(node):
             # `[ x || touch ]`: the grammar reads `||` as a test operator; bash ends the
             # command there and runs `touch ]`.
-            note("operator inside [ ], which bash reads as ending the command")
+            note(reasons.BRACKET_OPERATOR)
         if node.type in _TEXT_KINDS and _hides_subscript(_decoded(node)):
-            note("quoted text holding a subscript with a substitution bash may evaluate")
+            note(reasons.QUOTED_SUBSCRIPT)
         if _is_arithmetic(node):
             # Inside `$(( ))`, `(( ))` and `for (( ))` bash expands quoted text again:
             # `$(( '$(id)0' ))` and `$'\x24(id)'` there run `id`.
             for inner in _iter_nodes(node):
                 if inner.type in _TEXT_KINDS and _SUBSTITUTION_TEXT.search(_decoded(inner)):
-                    note("quoted text in an arithmetic context holding a substitution")
+                    note(reasons.QUOTED_ARITHMETIC)
                     break
         if node.type == "command" and _is_coproc(node):
             # `coproc cmd` runs cmd in a subshell whose stdin and stdout are pipes to the
             # shell; the grammar reads `coproc` as the command word and misparses
             # `coproc NAME { …; }`, so no fact about it holds (#26).
-            note("coproc, whose command runs in a subshell the walker does not model")
+            note(reasons.COPROC)
         if node.type == "expansion" and node.text.endswith(b"@P}"):
             # `${v@P}` expands v's value as a prompt, which runs `$(…)` in it; the value
             # is only known at run time.
-            note("${…@P} prompt expansion, which runs the value's substitutions")
+            note(reasons.PROMPT_EXPANSION)
         if node.type == "subscript":
             # The whole index, whose quoted pieces are separate nodes (`a['$(id)0']=1`).
             index = node.child_by_field_name("index")
             if index is not None and _hides_subscript("[" + _decoded(index)):
-                note("quoted text holding a subscript with a substitution bash may evaluate")
+                note(reasons.QUOTED_SUBSCRIPT)
         if node.type == "variable_assignment":
             # The grammar takes any word characters as the name (`сurl=1 ls`, `1a=1 ls`);
             # bash makes the word an assignment only when the name is an identifier, and
@@ -372,12 +373,12 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
             if name is not None and name.type == "subscript":
                 name = name.child_by_field_name("name") or name
             if name is None or not _IDENTIFIER.fullmatch(name.text):
-                note("assignment to a name that is not a bash identifier")
+                note(reasons.ASSIGNMENT_NAME)
     if _kept_quotes(root):
         # `"${X:-'$(id)'}"`: in double quotes bash keeps the single quotes of a default
         # word as text and expands what they hold; the grammar reads them as quoting,
         # so the substitution or write in them is not a node.
-        note("single quotes in a double-quoted ${name:-word}, which bash expands")
+        note(reasons.KEPT_QUOTES)
     single, quoted = _masks(root, len(source))
     # Text bash does not expand beyond single quotes: comments, quoted here-doc bodies and
     # here-doc delimiters (only quotes are removed from them). All of these are nodes.
@@ -388,7 +389,7 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
         if node.type in ("regex", "word", "extglob_pattern") and any(
             not _escaped(node.text, m.start()) for m in re.finditer(rb"[<>]\(", node.text)
         ):
-            note(UNREAD_EXPANSION)  # `${x#<(id)}`
+            note(reasons.UNREAD_EXPANSION)  # `${x#<(id)}`
         if node.type in ("command_substitution", "arithmetic_expansion"):
             opened.update((_opening(source, node), node.end_byte - 1))
         if node.type == "expansion":
@@ -398,19 +399,18 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
         ):
             width = node.end_byte - node.start_byte
             unexpanded[node.start_byte : node.end_byte] = b"\x01" * width
-    unread = "${name:=word} the parser did not read as an expansion"
     lines: dict[int, int] = {}
     for start, _ in _heredoc_runs(source):
         if quoted[start] or _escaped(source, start):
             continue
         if source[start + 2 : start + 3] == b"-":
-            note("here-doc with <<-")
+            note(reasons.HEREDOC_DASH)
         line = source.count(b"\n", 0, start)
         lines[line] = lines.get(line, 0) + 1
     if any(count > 1 for count in lines.values()):
-        note("more than one here-doc on one line")
+        note(reasons.HEREDOCS_ON_ONE_LINE)
     if sum(lines.values()) != len(heredocs):
-        note("here-doc the parser did not place")
+        note(reasons.HEREDOC_UNPLACED)
     for i in range(len(source) - 1):
         pair = source[i : i + 2]
         if (
@@ -422,12 +422,12 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
         ):
             # `${x#$(id)}`, `[[ a =~ ${x:Y} ]]`: the grammar reads a pattern or regex as
             # text, so the command or the arithmetic in it is in no node, and bash runs it (#165).
-            note(UNREAD_EXPANSION)
+            note(reasons.UNREAD_EXPANSION)
         if pair == b"\\\n" and not single[i]:
-            note("backslash-newline")
+            note(reasons.BACKSLASH_NEWLINE)
         elif pair[1:] == b"(" and pair[:1] in (b"?", b"*", b"+", b"@", b"!"):
             if not quoted[i] and not _escaped(source, i):
-                note("extglob pattern")
+                note(reasons.EXTGLOB)
         elif pair == b"${" and not single[i]:
             offset = _SPECIAL_SUBSTRING.match(source, i)
             if (
@@ -439,11 +439,11 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
                 # `${#:X}`, `${!:X}`: a substring of `$#` or `$!`, whose offset is
                 # arithmetic. The grammar has no node for it, so the arithmetic rule, which
                 # reads nodes, does not see it (#17).
-                note(UNPROVEN_ARITHMETIC)
+                note(reasons.UNPROVEN_ARITHMETIC)
             if source[i + 2 : i + 3] in (b" ", b"\t", b"\n", b"|"):
-                note("bash 5.3 ${ } substitution")
+                note(reasons.BRACE_SUBSTITUTION)
             elif (
-                unread not in found
+                reasons.UNREAD_DEFAULT not in found
                 and i not in expansions
                 and not unexpanded[i]
                 and not _escaped(source, i)
@@ -455,7 +455,7 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
                 # a subscript or an assignment operator after it may write. Quoting that
                 # hides it (`'${A:=y}'` in a regex, `$${A:=y}`) is not read, so such a
                 # line is untrusted too, which fails closed.
-                note(unread)
+                note(reasons.UNREAD_DEFAULT)
     return tuple(found)
 
 
@@ -485,7 +485,6 @@ def _bracket_operators(node: tree_sitter.Node) -> list[tree_sitter.Node]:
     return found
 
 
-UNREAD_EXPANSION = "expansion in text the parser did not read"
 # A `${…}` that evaluates nothing itself: a name or a special parameter, an index that is a
 # number, `@` or `*`, then the end or an operator that takes a word or a pattern. What that
 # word holds is scanned on its own.

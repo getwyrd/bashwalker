@@ -118,7 +118,12 @@ jobs:
             sdist) file="$(ls dist/*.tar.gz)" ;;
             *) echo "::error::unknown package $PACKAGE"; exit 1 ;;
           esac
-          "$venv/bin/python" -m pip install --quiet "$file[dev]"
+          # Hash-locked dependencies, then the file itself without any (#195). pip builds the
+          # sdist with the locked setuptools; `pip check` fails when a dependency is missing.
+          "$venv/bin/python" -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r .github/ci/requirements.txt
+          "$venv/bin/python" -m pip install --quiet --no-deps --no-build-isolation "$file"
+          "$venv/bin/python" -m pip check
+          "$venv/bin/python" -I .github/ci/check_metadata.py
           # A copy of the tests outside the checkout, with an empty config: pyproject's
           # pythonpath = ["src"] must not apply, so the tests import the installed package.
           work="$RUNNER_TEMP/wheel-tests"

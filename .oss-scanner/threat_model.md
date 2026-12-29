@@ -36,7 +36,7 @@ Treat all of the following as attacker-controlled:
 3. **The release path**, `.github/workflows/release.yml`, the only way to PyPI. PyPI trusts
    uploads from this repository, that workflow and its `pypi` environment (trusted
    publishing, no stored token). It runs only by hand from `main`, on a commit whose `ci`
-   push run passed, and refuses unless the `pypi` environment has a required reviewer and
+   push run passed (with dependencies from a hash-locked file, `.github/ci/`), and refuses unless the `pypi` environment has a required reviewer and
    a branch rule (`.github/release/preflight.py`); the upload waits for the maintainer's
    approval. Each job holds only the permissions it needs: `attest` signs Sigstore
    build-provenance attestations, `publish` holds the PyPI identity token, `release` alone

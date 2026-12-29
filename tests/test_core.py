@@ -1416,6 +1416,31 @@ def test_exec_changes_the_stdin_of_what_runs_after_it(command, kinds):
         assert got[name] == kind, (command, name)
 
 
+@pytest.mark.parametrize("command, kinds", [
+    ("a; : 3<&0-; b", "a:terminal b:unknown"),
+    ("{ a; } 3<&0-; b", "a:unknown b:unknown"),
+    ("export A=1 3>&0-; b", "b:unknown"),
+    ("[ a ] 3<&0-; b", "b:unknown"),
+    ("3<&00-; b", "b:unknown"),
+    ("[[ a ]] 3<&0-; b", "b:unknown"),
+    (": 3<&$y-; b", "b:unknown"),
+    ("for i in 1 2; do a; : 3<&0-; done", "a:unknown"),
+    ("f() { :; } 3<&0-; a; f; b", "a:unknown b:unknown"),
+    ("(: 3<&0-); b", "b:terminal"),
+    ("a | : 3<&0-; b", "a:terminal b:terminal"),
+    (": 3<&0; b", "b:terminal"),
+    (": 3<&4-; b", "b:terminal"),
+    (": 2>&$y; b", "b:terminal"),
+])
+def test_moving_descriptor_0_away_closes_the_shell_s_stdin(command, kinds):
+    walked = bashwalker.walk(command)
+    assert walked.untrusted == ()
+    got = {i.words[0].text: i.stdin.kind for i in walked.invocations}
+    for expected in kinds.split():
+        name, kind = expected.split(":")
+        assert got[name] == kind, (command, name)
+
+
 def test_rule3_path_stdin_keeps_its_redirect():
     # The stdin is unknown, but the redirect stays for a caller that resolves the path
     # when the command runs. Only fd 0 is stdin.
@@ -3048,6 +3073,8 @@ def test_command_head_and_stdin_rewiring():
     assert not bashwalker.may_rewire_stdin(first("exec 2>/dev/null"))
     assert bashwalker.may_rewire_stdin(first("exec cat <x"))  # goes on under execfail
     assert bashwalker.may_rewire_stdin(first("exec 3<&0-"))
+    assert bashwalker.may_rewire_stdin(first(": 3<&0-"))
+    assert not bashwalker.may_rewire_stdin(first(": 3<&0 <x"))
     assert bashwalker.may_rewire_stdin(first("$x"))
     assert bashwalker.may_rewire_stdin(first("builtin eval x"))
 

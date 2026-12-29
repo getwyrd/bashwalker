@@ -30,7 +30,8 @@ pattern, a regex or a default word, `${x#$(cmd)}` (#165), after a repeated `!` o
 before `!` or a compound command (#167), and in a variable's value that `read` or `mapfile`
 (#168) or a redirect's descriptor after leading blanks (#185) evaluates as an index. Versions
 before 0.3.1 can report the wrong stdin for a command after a pipeline of three or more
-stages (`a | b | c && d`) or after a here-doc's command (#205). Use 0.3.1 or later.
+stages (`a | b | c && d`) or after a here-doc's command (#205), and for
+the commands after a redirect that moves descriptor 0 away, `: 3<&0-` (#206). Use 0.3.1 or later.
 
 The threat model (assets, trust boundaries, adversaries and the attacks the project must
 withstand) is maintained with the design documentation: see

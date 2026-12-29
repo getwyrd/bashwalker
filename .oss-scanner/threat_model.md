@@ -82,7 +82,8 @@ PR number from the payload and posts a fixed comment. A change that adds an
   (`! ! git push`, `time if a; then b; fi`), the tree is untrusted (#167).
 - **`exec` changes stdin only where it reaches.** After an `exec` with a redirect that may touch
   descriptor 0, the commands after it in the same shell environment have `unknown` stdin; one
-  in a subshell ends with it, one in a loop or a function body reaches further (#202).
+  in a subshell ends with it, one in a loop or a function body reaches further (#202). A redirect that
+  moves descriptor 0 away (`: 3<&0-`) counts the same on any command (#206).
 - **The shell's stdin is not closed unseen.** Any write or `unset` of `BASH_XTRACEFD`,
   whose `unset` closes the descriptor it names, makes the tree untrusted. A word that
   only spells the name (`echo BASH_XTRACEFD`) is no write (#39).

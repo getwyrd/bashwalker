@@ -81,7 +81,8 @@ untrusted.
   subshell (`( … )`, a pipeline stage, a substitution, a command run with `&`) ends with it.
   In a loop the commands before it count too, and an `exec` in a function body makes every
   invocation's stdin `unknown`, because the function may be called anywhere. So does any of
-  the other forms: code the walker can't see may run `exec` before any command.
+  the other forms: code the walker can't see may run `exec` before any command. A redirect
+  that moves descriptor 0 away on any command (`: 3<&0-`) counts like such an `exec`.
 - **Code bashwalker cannot see.** `eval`, `source`, `.`, `fc`, `trap`, `alias` and a
   non-literal command word are reported as commands, not as what they will run
   (`SHELL_RUNNERS`, `CODE_LATER`). A caller that must know treats them as opaque (§14.8).

@@ -7,19 +7,21 @@ worst case (``unknown`` stdin, a non-literal word, an untrusted tree, ``ParseRef
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import itertools
 import os
 import shutil
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 import tree_sitter
 import tree_sitter_bash
 
 import bashwalker
-from bashwalker import core
+from bashwalker import continuations, core, grammar, walker
 
 # Rule 1: one input per feature tree-sitter-bash reads differently from bash.
 UNTRUSTED = {
@@ -267,7 +269,7 @@ def tree_counts(command: str) -> tuple[int, set[str]]:
         node = stack.pop()
         if node.is_named:
             kinds.add("ERROR" if node.is_error else node.type)
-            if node.type in core.SIMPLE_KINDS or core._is_bracket_test(node):
+            if node.type in core.SIMPLE_KINDS or grammar._is_bracket_test(node):
                 count += 1  # `[ … ]` runs the command `[` (#30)
         stack.extend(node.children)
     return count, kinds
@@ -583,7 +585,8 @@ def test_unusual_text_that_may_write_in_an_unparsed_word_fails_closed(command):
 
 def test_double_quoted_backticks_are_found_in_one_pass():
     """#122: the backtick substitutions in double quotes, up to the nearest substitution."""
-    from bashwalker.core import _double_quoted_backticks, _iter_nodes, parse_source
+    from bashwalker.grammar import _iter_nodes, parse_source
+    from bashwalker.trust import _double_quoted_backticks
 
     # (A bare `${x:+`d`}` is a plain word to the grammar; a quoted word inside makes it a
     # substitution.)
@@ -1168,7 +1171,9 @@ def test_rule2_double_bracket_is_a_keyword_not_an_invocation():
 def test_rule2_bracket_test_the_walker_cannot_split_fails_closed(monkeypatch):
     # A node the walker does not know inside the test: the tree is untrusted and `[` is
     # still reported, with the rest as one word it cannot read.
-    monkeypatch.setattr(core, "_TEST_WORDS", tuple(k for k in core._TEST_WORDS if k != "string"))
+    monkeypatch.setattr(
+        walker, "_TEST_WORDS", tuple(k for k in walker._TEST_WORDS if k != "string")
+    )
     walked = bashwalker.walk('[ -n "$x" ]')
     assert "[ … ] test the walker cannot split into words" in walked.untrusted
     (test,) = walked.invocations
@@ -1834,7 +1839,7 @@ def test_rule5_continuation_removal_is_linear(monkeypatch):
     """#118: finding the continuations looks back over each one's own backslashes, and a
     line of many continuations is walked in time that grows with its length."""
     looked = []
-    real = core._escaped
+    real = continuations._escaped
 
     def counted(source, i):
         run = 0
@@ -1843,13 +1848,14 @@ def test_rule5_continuation_removal_is_linear(monkeypatch):
         looked.append(run + 1)
         return real(source, i)
 
-    monkeypatch.setattr(core, "_escaped", counted)
+    monkeypatch.setattr(continuations, "_escaped", counted)
     limits = bashwalker.Limits(max_input_bytes=1 << 20, max_work=1 << 22)
     for unit in (" a\\\nb", "\\\\\\\\\\\n"):
         cost = {}
         for n in (300, 3000):
             looked.clear()
             bashwalker.walk("echo" + unit * n, limits)
+            assert looked
             cost[n] = sum(looked)
         assert cost[3000] <= 12 * cost[300], (unit, cost)
     start = time.perf_counter()
@@ -3308,3 +3314,30 @@ def test_a_name_with_a_letter_outside_ascii_is_not_proven(command):
     """Python's `\\w` matches `é`, a bash name does not (#57, #183)."""
     assert bashwalker.walk(command.replace("aé", "ab")).untrusted == ()
     assert bashwalker.walk(command).untrusted
+
+
+def test_modules_import_only_from_the_ones_before_them():
+    """#184: the order of architecture §5.1, so no import cycle can grow."""
+    order = ["facts", "words", "grammar", "checks", "arithmetic", "trust", "continuations",
+             "walker", "core", "__init__"]
+    package = Path(bashwalker.__file__).parent
+    assert sorted(p.stem for p in package.glob("*.py")) == sorted(order)
+    for i, name in enumerate(order):
+        tree = ast.parse((package / f"{name}.py").read_text(encoding="utf-8"))
+        imported = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported |= {alias.name for alias in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                assert node.level == 0 and node.module != "bashwalker", name  # one form only
+                imported.add(node.module)
+        own = {m.removeprefix("bashwalker.") for m in imported if m.startswith("bashwalker")}
+        assert own <= set(order[:i]), name
+        if name in ("facts", "words"):
+            assert not any(m.startswith("tree_sitter") for m in imported)
+
+
+def test_core_keeps_the_names_callers_import():
+    """#184: nl-shell imports `DECLARATION_BUILTINS` from it."""
+    for name in ("DECLARATION_BUILTINS", "SHELL_RUNNERS", "CODE_LATER", "HANDLERS", "walk"):
+        assert hasattr(core, name)

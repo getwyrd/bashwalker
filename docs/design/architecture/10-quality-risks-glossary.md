@@ -31,7 +31,7 @@ tags:
 | `coproc` facts are wrong | Fixed in 0.2 (#26) | Rule 1 makes the tree untrusted for any `coproc` where bash reserves the word |
 | The differential test compares only command splits and literal words | Stdin, redirect and assignment facts are checked by unit tests only | §14.9 |
 | `ARITHMETIC_SINKS` are run in bash by hand, not in CI | An entry that no longer runs its payload would not prove its rule | **[OPEN]** in §13 |
-| `core.py` is one large module | Harder to review | Sections follow the rules; split it when a section grows its own tests |
+| `walker.py` is one large module (about 1,900 lines) | Harder to review | It was split from the rest (#184); shorten `_simple` (#192) and share its repeated loops (#189) |
 
 ## 12. Glossary
 

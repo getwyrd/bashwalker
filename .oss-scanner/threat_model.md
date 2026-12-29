@@ -10,7 +10,7 @@ updates both in the same PR.
 ## What this project does
 
 bashwalker is a Python library with one entry point: `walk(line)` parses a bash command
-line with the pinned tree-sitter-bash grammar (`src/bashwalker/core.py`) and returns a
+line with the pinned tree-sitter-bash grammar (`src/bashwalker/`) and returns a
 `Walk`, one `Invocation` per simple command with its words (each marked literal or not),
 assignments, redirects and stdin, plus the features that make the tree untrusted. Callers
 make security decisions on these facts: nl-shell's policy gate decides whether a
@@ -24,7 +24,7 @@ Treat all of the following as attacker-controlled:
 1. **The command line passed to `walk()`**, every byte of it. It is written by a language
    model, an agent or a person, any of whom may be trying to get a command past the
    caller's policy. It is parsed by tree-sitter-bash (third-party, native code) and then
-   walked by `core.py`.
+   walked by `walker.py`.
 
 2. **An issue's title and body**, in `.github/workflows/triage-priority.yml`. Anyone can
    open an issue. The `classify` job passes the text to a language model as data with a
@@ -163,7 +163,7 @@ the facts are the contract.
 In order: `untrusted_features` (Rule 1), the walk and its handlers including
 `_check_walk` (Rule 2), `lex_word` and the stdin logic (`_stdin_after`,
 `may_rewire_stdin`, Rule 3), descriptor and redirect handling, then `Limits` (Rule 5). All
-are in `src/bashwalker/core.py`.
+are in `src/bashwalker/`.
 
 Lower priority: `scripts/build_bash.py` (test tooling), the GitHub workflows.
 

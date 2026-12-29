@@ -61,14 +61,20 @@ from bashwalker.checks import (
     _NAMES_FD_VARIABLE,
     _NAMES_MODE_VARIABLE,
     _PATTERN_ROLES,
+    _assigns_after_time,
     _changes_line_reading,
+    _defines_alias,
     _is_coproc,
+    _may_make_nameref,
     _may_set_nocasematch,
     _may_write,
+    _prefix_option_unread,
     _rebinds_names,
     _reserved_command,
     _runs_unseen_code,
+    _sets_hash_path,
     _unseen_code_runs_first,
+    _unsets_subscript,
     command_head,
     may_rewire_stdin,
 )
@@ -133,6 +139,18 @@ def _refuse_deep(tree: tree_sitter.Tree, max_depth: int) -> None:
         stack.extend((child, depth + 1) for child in node.named_children)
 
 
+# What one command can do that makes the tree untrusted, judged on its ``Invocation``.
+_COMMAND_CHECKS = (
+    (_assigns_after_time, reasons.ASSIGNMENT_AFTER_TIME),
+    (_prefix_option_unread, reasons.PREFIX_OPTION),
+    (_may_make_nameref, reasons.NAMEREF),
+    (_sets_hash_path, reasons.HASH_PATH),
+    (_defines_alias, reasons.ALIAS),
+    (_unsets_subscript, reasons.UNSET_SUBSCRIPT),
+    (_is_coproc, reasons.COPROC),
+)
+
+
 def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
     """Parse and walk ``source``. Raises ``ParseRefused`` when a fact cannot be proven
     (Rule 2) or a limit is exceeded (Rule 5); the size cap is checked before parsing."""
@@ -165,11 +183,9 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
         walker = Walker(data, layer, limits)
     walker.visit(tree.root_node, Ctx(stdin=TERMINAL, shell=walker.new_shell(None)), 0)
     _check_walk(tree, walker)
-    if any(map(_is_coproc, layer.invocations)):
-        # `coproc cmd` runs cmd in a subshell whose stdin and stdout are pipes to the
-        # shell; the grammar reads `coproc` as the command word and misparses
-        # `coproc NAME { …; }`, so no fact about it holds (#26).
-        walker.note_untrusted(reasons.COPROC)
+    for check, reason in _COMMAND_CHECKS:
+        if any(map(check, layer.invocations)):
+            walker.note_untrusted(reason)
     # A line continuation outside single quotes (`OPT\<newline>IND=$X`): bash joins the
     # pieces into a name the arithmetic checks would match, so they cannot rule it out.
     if reasons.BACKSLASH_NEWLINE in layer.untrusted or walker.regrouped or _unproven_arithmetic(

@@ -33,7 +33,7 @@ from bashwalker.bash_data import (
 )
 from bashwalker.facts import TERMINAL, UNKNOWN, Invocation, Redirect, Stdin, Walk, Word
 from bashwalker.grammar import INPUT_OPERATORS, LOW_FD, REDIRECT_KINDS
-from bashwalker.words import _WIDE_NAME, _reads_as_written
+from bashwalker.words import _NAME, _WIDE_NAME, _reads_as_written
 
 
 def _stdin_after(record: Redirect, stdin: Stdin) -> Stdin:
@@ -160,11 +160,13 @@ _ASSIGNMENT_WORD = re.compile(_WIDE_NAME + r"(?:\[[^\]]*\])?\+?=")
 _MAY_BE_ASSIGNMENT = re.compile(_WIDE_NAME + r"(?:\[|\+?=)")
 
 
-def _assigns_after_time(words: list[Word], time_reserved: bool) -> bool:
+def _assigns_after_time(invocation: Invocation) -> bool:
     """Whether an assignment follows the reserved `time` (`time PATH=/tmp git`): the
     grammar parses it as a word, so it is in no ``Assignment``."""
-    i = 0
-    while time_reserved and i < len(words) and words[i].source == "time":
+    if invocation.kind != "command":
+        return False
+    words, i = invocation.words, 0
+    while invocation.time_reserved and i < len(words) and words[i].source == "time":
         i += 1
         if i < len(words) and words[i].source == "-p":
             i += 1
@@ -220,10 +222,69 @@ def _reserved_command(invocation: Invocation) -> bool:
     return i < len(words) and words[i].source in _COMMAND_KEYWORDS
 
 
+def _arguments(invocation: Invocation, *names: str) -> list[Word]:
+    """The words after the command word when that is one of ``names``, with ``command`` and
+    ``builtin`` in front and quotes looked through; else none."""
+    words = list(invocation.words)
+    if invocation.kind == "command":
+        head = _builtin_head(words, invocation.time_reserved)
+    else:
+        head = 0 if words else None  # the keyword, or the word it runs on into
+    return words[head + 1 :] if head is not None and words[head].text in names else []
+
+
+def _may_make_nameref(invocation: Invocation) -> bool:
+    """A nameref can alias any variable, also one bash runs as code
+    (`declare -n r=PS4; r='$(id)'; set -x; :`)."""
+    return any(
+        word.text.startswith("-") and (not word.literal or "n" in word.text[1:])
+        for word in _arguments(invocation, *NAMEREF_BUILTINS)
+    )
+
+
+def _sets_hash_path(invocation: Invocation) -> bool:
+    """`hash -p /x ls` makes a later `ls` run /x: command words stop meaning what they
+    say."""
+    return any(
+        not word.literal or (word.text.startswith("-") and "p" in word.text)
+        for word in _arguments(invocation, "hash")
+    )
+
+
+def _defines_alias(invocation: Invocation) -> bool:
+    """An alias changes how bash reads the lines after it, which this tree does not show
+    (`alias x='exec <payload'` then `x`)."""
+    return any(not w.literal or "=" in w.text for w in _arguments(invocation, "alias"))
+
+
+_NUMBER_SUBSCRIPT = re.compile(r"\[[0-9]+\]")
+_SUBSCRIPTED = re.compile(_NAME + r"(\[.*\])", re.S)
+
+
+def _unsets_subscript(invocation: Invocation) -> bool:
+    """bash evaluates an array subscript in an unset operand after quote removal, so a
+    quoted operand runs what the tree never parsed (`unset 'a[$(id)0]'`)."""
+    if invocation.kind == "unset":
+        operands = list(invocation.words[1:])
+    else:
+        operands = _arguments(invocation, "unset")
+    subscripts = (_SUBSCRIPTED.fullmatch(word.text) for word in operands)
+    return any(m and not _NUMBER_SUBSCRIPT.fullmatch(m.group(1)) for m in subscripts)
+
+
+def _prefix_option_unread(invocation: Invocation) -> bool:
+    return invocation.kind == "command" and (
+        _skip_prefixes(list(invocation.words), invocation.time_reserved) == UNREADABLE
+    )
+
+
 def _is_coproc(invocation: Invocation) -> bool:
     """Whether bash reads this command as a coprocess: `coproc` is a reserved word only
     unquoted and first, with nothing before it (an assignment or a redirect makes it the
-    command named `coproc`), or after a reserved `time` and its options."""
+    command named `coproc`), or after a reserved `time` and its options. `coproc cmd` runs
+    cmd in a subshell whose stdin and stdout are pipes to the shell; the grammar reads
+    `coproc` as the command word and misparses `coproc NAME { …; }`, so no fact about it
+    holds (#26)."""
     if invocation.kind != "command" or not invocation.time_reserved:
         return False
     words, i = [w.source.replace("\\\n", "") for w in invocation.words], 0

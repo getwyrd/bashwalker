@@ -11,6 +11,7 @@ import ast
 import dataclasses
 import itertools
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -3515,6 +3516,30 @@ def test_every_reason_has_a_line_that_gives_it():
     assert len(set(named.values())) == len(named)
     for name, line in REASON_LINES.items():
         assert named[name] in bashwalker.walk(line).untrusted, name
+
+
+def _threat_model_section(heading):
+    docs = Path(__file__).parents[1] / "docs"
+    if not docs.is_dir():
+        pytest.skip("the release runs these tests outside the repository")
+    text = (docs / "design/architecture/14-threat-model.md").read_text(encoding="utf-8")
+    return text[text.index(f"\n## {heading}") :].split("\n## ", 2)[1]
+
+
+def test_every_reason_is_in_the_attack_catalog():
+    """#179: a reviewer finds what covers a form by its reason, in the row of its group."""
+    listed = set()
+    for entries in re.findall(r"\*\*Reasons?:\*\* (.*) \|$", _threat_model_section("14.5 "), re.M):
+        spans = re.findall(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)", entries)
+        listed |= {text.strip() for _, text in spans}
+    assert listed == {v for k, v in vars(reasons).items() if k.isupper()}
+
+
+def test_every_test_the_threat_map_names_exists():
+    named = set(re.findall(r"`(test_\w+)`", _threat_model_section("14.7 ")))
+    files = Path(__file__).parent.glob("test_*.py")
+    defined = {n for f in files for n in re.findall(r"^def (test_\w+)", f.read_text("utf-8"), re.M)}
+    assert named and named <= defined
 
 
 def test_no_reason_is_written_out_where_it_is_used():

@@ -1808,6 +1808,28 @@ def test_a_descriptor_name_with_a_lone_surrogate_is_walked():
     assert walked.redirects[-1].display.startswith("{fd[")
 
 
+@pytest.mark.parametrize("text", ["\udc80", "\ud800", "a\udcffb", "é\udcc3", "\udce9t\udce9"])
+@pytest.mark.parametrize("form", [
+    "[[ -f {} ]]", "[[ a == {} ]]", "[[ {} != b ]]", "[[ a =~ {} ]]", "[[ a =~ ^({})+$ ]]",
+    "[[ -n x && {} ]]", '[[ "{}" == a ]]', "echo {}", "case {} in {}) :;; esac",
+])
+def test_a_lone_surrogate_does_not_make_the_walk_raise(form, text):
+    """#214: the grammar splits the surrogate's bytes between nodes."""
+    walked = bashwalker.walk(form.replace("{}", text))
+    assert walked.untrusted == bashwalker.walk(form.replace("{}", "x")).untrusted
+
+
+@pytest.mark.parametrize("command", [
+    "echo <\udbff\udfff(ls) >(cat)\udc80", "$'s\udcff\x00\udce9t\udce9' -H",
+    "cat <<\x00E\udc80\udcbf'\n$x\nE",
+])
+def test_a_word_cut_inside_a_character_is_refused(command):
+    """#214: refused, and nothing the exception carries holds the input."""
+    with pytest.raises(bashwalker.ParseRefused, match="cut inside a character") as refused:
+        bashwalker.walk(command)
+    assert refused.value.__context__ is None
+
+
 def test_rule5_continuation_removal_is_linear(monkeypatch):
     """#118: finding the continuations looks back over each one's own backslashes, and a
     line of many continuations is walked in time that grows with its length."""

@@ -64,6 +64,8 @@ untrusted.
   - input over `max_input_bytes`, checked before parsing;
   - a walk over `max_work` nodes or `max_depth` levels;
   - a node the walk did not visit;
+  - a word the grammar cut inside a character, which only a lone surrogate or a NUL near one
+    is known to cause (#214);
   - a simple command without exactly one invocation.
 
   The caller can't judge the line and must not run it unchecked.

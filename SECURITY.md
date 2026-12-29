@@ -42,7 +42,8 @@ withstand) is maintained with the design documentation: see
 The project relies on **coordinated disclosure** and free, continuous tooling: Dependabot
 security updates, GitHub secret scanning and CodeQL code scanning run on every push, and
 [OpenSSF Scorecard](https://scorecard.dev) rates the repository's practices weekly. GitHub
-Actions are pinned to commit hashes. The walker is also checked against bash 5.1–5.3 itself:
+Actions are pinned to commit hashes, and CI installs its dependencies from hash-locked
+files. The walker is also checked against bash 5.1–5.3 itself:
 the differential test compares it with `bash -n`, shfmt and bash's own reprint on
 generated command lines in every pull request. Reporters are credited, and
 we will work with you on a disclosure timeline.

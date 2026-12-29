@@ -30,10 +30,10 @@ that has already run other lines, they do not hold.
   the walk has a total-work budget (``max_work`` nodes, ``max_depth`` levels).
 
 This module holds ``walk()``. The rest is in modules that import only from the ones before
-them: ``facts``, ``words``, ``grammar``, ``checks``, ``arithmetic``, ``trust``,
-``continuations``, ``walker``. The public API is what ``bashwalker`` itself exports. The
-other names without a leading underscore stay importable from here, as they were when this
-was the only module, but may change.
+them: ``reasons``, ``bash_data``, ``facts``, ``words``, ``grammar``, ``checks``,
+``arithmetic``, ``trust``, ``continuations``, ``walker``. The public API is what
+``bashwalker`` itself exports. The other names without a leading underscore stay importable
+from here, as they were when this was the only module, but may change.
 """
 
 from __future__ import annotations
@@ -42,8 +42,9 @@ from dataclasses import replace
 
 import tree_sitter
 
-from bashwalker.arithmetic import UNPROVEN_ARITHMETIC, _unproven_arithmetic
-from bashwalker.checks import (
+from bashwalker import reasons
+from bashwalker.arithmetic import _unproven_arithmetic
+from bashwalker.bash_data import (
     BUILTIN_PREFIXES,
     CODE_LATER,
     CODE_OPTIONS,
@@ -53,22 +54,31 @@ from bashwalker.checks import (
     MODE_VARIABLES,
     NAMEREF_BUILTINS,
     SHELL_RUNNERS,
+)
+from bashwalker.checks import (
     UNREADABLE,
     _NAMES_CODE_VARIABLE,
     _NAMES_FD_VARIABLE,
     _NAMES_MODE_VARIABLE,
     _PATTERN_ROLES,
+    _assigns_after_time,
     _changes_line_reading,
+    _defines_alias,
+    _is_coproc,
+    _may_make_nameref,
     _may_set_nocasematch,
     _may_write,
+    _prefix_option_unread,
     _rebinds_names,
     _reserved_command,
     _runs_unseen_code,
+    _sets_hash_path,
     _unseen_code_runs_first,
+    _unsets_subscript,
     command_head,
     may_rewire_stdin,
 )
-from bashwalker.continuations import UNREMOVED, _normalized
+from bashwalker.continuations import _normalized
 from bashwalker.facts import (
     DEFAULT_LIMITS,
     MAX_DEPTH,
@@ -100,7 +110,8 @@ from bashwalker.grammar import (
     named_kinds,
     parse_source,
 )
-from bashwalker.trust import UNREAD_EXPANSION, untrusted_features
+from bashwalker.reasons import UNPROVEN_ARITHMETIC, UNREAD_EXPANSION, UNREMOVED
+from bashwalker.trust import untrusted_features
 from bashwalker.walker import (
     HANDLERS,
     INDIRECT,
@@ -129,6 +140,18 @@ def _refuse_deep(tree: tree_sitter.Tree, max_depth: int) -> None:
         stack.extend((child, depth + 1) for child in node.named_children)
 
 
+# What one command can do that makes the tree untrusted, judged on its ``Invocation``.
+_COMMAND_CHECKS = (
+    (_assigns_after_time, reasons.ASSIGNMENT_AFTER_TIME),
+    (_prefix_option_unread, reasons.PREFIX_OPTION),
+    (_may_make_nameref, reasons.NAMEREF),
+    (_sets_hash_path, reasons.HASH_PATH),
+    (_defines_alias, reasons.ALIAS),
+    (_unsets_subscript, reasons.UNSET_SUBSCRIPT),
+    (_is_coproc, reasons.COPROC),
+)
+
+
 def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
     """Parse and walk ``source``. Raises ``ParseRefused`` when a fact cannot be proven
     (Rule 2) or a limit is exceeded (Rule 5); the size cap is checked before parsing."""
@@ -155,29 +178,32 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
         layer = Walk(untrusted=found)
         walker = Walker(text, layer, limits, written=data, removed=removed)
     else:
-        if normalized == UNREMOVED and UNREMOVED not in found:
-            found += (UNREMOVED,)
+        if normalized == reasons.UNREMOVED and reasons.UNREMOVED not in found:
+            found += (reasons.UNREMOVED,)
         layer = Walk(untrusted=found)
         walker = Walker(data, layer, limits)
     walker.visit(tree.root_node, Ctx(stdin=TERMINAL, shell=walker.new_shell(None)), 0)
     _check_walk(tree, walker)
+    for check, reason in _COMMAND_CHECKS:
+        if any(map(check, layer.invocations)):
+            walker.note_untrusted(reason)
     # A line continuation outside single quotes (`OPT\<newline>IND=$X`): bash joins the
     # pieces into a name the arithmetic checks would match, so they cannot rule it out.
-    if "backslash-newline" in layer.untrusted or _unproven_arithmetic(
-        tree.root_node, walker.source, limits.max_parse_seconds
+    if reasons.BACKSLASH_NEWLINE in layer.untrusted or walker.regrouped or _unproven_arithmetic(
+        tree.root_node, walker.source, layer.invocations
     ):
-        walker.note_untrusted(UNPROVEN_ARITHMETIC)
+        walker.note_untrusted(reasons.UNPROVEN_ARITHMETIC)
     if any(_holds_substitution_text(a.value) for a in layer.assignments):
         # A quoted value that spells a substitution: bash may evaluate it later, also
         # once pieces are joined (`x='a['; x+='$(id)]'; : $((x))`).
-        walker.note_untrusted("assigned text holding a substitution bash may evaluate")
+        walker.note_untrusted(reasons.ASSIGNED_SUBSTITUTION)
     if any(a.name in CODE_VARIABLES for a in layer.assignments) or _may_write(
         layer, _NAMES_CODE_VARIABLE
     ):
         # bash runs these variables' values as code later (`PS4='$(id)'; set -x; :`),
         # however they are set (`printf -v PS4`, `read PS4`, `declare`); the walker sees
         # no command for it.
-        walker.note_untrusted("a variable bash runs as code (PS4, PROMPT_COMMAND, …) is set")
+        walker.note_untrusted(reasons.CODE_VARIABLE_SET)
     if (
         any(a.name in MODE_VARIABLES for a in layer.assignments)
         or _may_write(layer, _NAMES_MODE_VARIABLE)
@@ -192,11 +218,11 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
         # History expansion, POSIX mode, `keyword` and `interactive_comments` change how
         # bash reads and runs the commands after the one that sets them (`set -H` on one
         # line, `!!` on the next); the facts assume them at their defaults (§3.2).
-        walker.note_untrusted("a shell option that changes how bash reads the line is set")
+        walker.note_untrusted(reasons.READING_OPTION_SET)
     elif _unseen_code_runs_first(layer.invocations, walker.spans):
         # Code the walker does not see (`eval 'set -o posix'`, a trap, a sourced file, a
         # command word it cannot read) may set one of those options before the others run.
-        walker.note_untrusted("shell code the walker does not see may change how bash reads the line")
+        walker.note_untrusted(reasons.UNSEEN_CODE)
     if (
         any(a.name in FD_VARIABLES for a in layer.assignments)
         or _may_write(layer, _NAMES_FD_VARIABLE)
@@ -208,11 +234,11 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
         # Any write or `unset` (`unset BASH_XTRACEFD`, `read BASH_XTRACEFD`,
         # `{BASH_XTRACEFD}>f`) may close a descriptor, stdin included, that the facts
         # still report as open.
-        walker.note_untrusted("BASH_XTRACEFD, which can close the shell's stdin, is set")
+        walker.note_untrusted(reasons.XTRACEFD_SET)
     if any(_rebinds_names(i) for i in layer.invocations):
         # `enable -n command` makes a later `command x` run a `command` program from PATH,
         # like `hash -p`.
-        walker.note_untrusted("enable with a builtin name, which changes what a command name runs")
+        walker.note_untrusted(reasons.ENABLE)
     if any(
         i.kind == "command" and not i.assignments and i.words and i.words[0].source == "]]"
         and i.time_reserved  # after a leading redirect (`</x ]]`) it is a command name
@@ -220,11 +246,11 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
     ):
         # bash reads an unquoted `]]` in command position as the reserved word, so
         # `true && ]]` is a syntax error; the grammar takes it for a command name (#82).
-        walker.note_untrusted("]] as a command name, a reserved word in bash")
+        walker.note_untrusted(reasons.CLOSE_AS_COMMAND)
     if any(i.kind == "command" and _reserved_command(i) for i in layer.invocations):
         # `! ! git push`, `time ! git push`, `time if a; then b; fi`: the grammar takes the
         # reserved word for the command and the real command for its arguments (#167).
-        walker.note_untrusted("reserved word the parser took for a command name")
+        walker.note_untrusted(reasons.RESERVED_WORD_COMMAND)
     if any(_may_set_nocasematch(i) for i in layer.invocations):
         # With nocasematch a pattern matches its text in any case (`[[ A == "a" ]]`). It
         # changes no other fact, so the tree stays trusted (ADR-0010 covers reading).
@@ -235,7 +261,7 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
     if walker.operands:
         # Words after a redirect target with no simple command to take them
         # (`{ cat; } <a b`, a syntax error in bash): the tree is not bash's.
-        walker.note_untrusted("words after a redirect target with no command to take them")
+        walker.note_untrusted(reasons.WORDS_WITHOUT_COMMAND)
     if layer.untrusted:
         # No stdin fact from a tree the walker does not trust.
         layer.invocations = [replace(i, stdin=UNKNOWN) for i in layer.invocations]

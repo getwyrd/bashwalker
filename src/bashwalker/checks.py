@@ -9,9 +9,31 @@ import re
 
 import tree_sitter
 
+from bashwalker.bash_data import (
+    BUILTIN_PREFIXES,
+    CODE_LATER,
+    CODE_OPTIONS,
+    CODE_VARIABLES,
+    FD_VARIABLES,
+    MODE_VARIABLES,
+    NAMEREF_BUILTINS,
+    SHELL_RUNNERS,
+    _BUILTINS,
+    _COMMAND_KEYWORDS,
+    _DATA_OPTIONS,
+    _DESTINATION_OPERANDS,
+    _DESTINATION_OPTIONS,
+    _ENABLE_LISTING,
+    _RESERVED_WORDS,
+    _SET_LETTERS_SAFE,
+    _SET_NAMES_SAFE,
+    _SHOPT_NAMES_SAFE,
+    _VARIABLE_WRITERS,
+    _WRITES_NO_OPERAND,
+)
 from bashwalker.facts import TERMINAL, UNKNOWN, Invocation, Redirect, Stdin, Walk, Word
 from bashwalker.grammar import INPUT_OPERATORS, LOW_FD, REDIRECT_KINDS
-from bashwalker.words import _WIDE_NAME, _reads_as_written
+from bashwalker.words import _NAME, _WIDE_NAME, _reads_as_written
 
 
 def _stdin_after(record: Redirect, stdin: Stdin) -> Stdin:
@@ -50,29 +72,9 @@ def _moves_stdin(record: Redirect) -> bool:
     )
 
 
-DECLARATION_BUILTINS = ("declare", "typeset", "local", "export", "readonly")
-NAMEREF_BUILTINS = ("declare", "typeset", "local")  # `-n` makes a nameref (export -n does not)
-# Variables whose value bash later runs or expands as code: the prompts (an interactive
-# shell expands PS0-PS2 and runs PROMPT_COMMAND; `set -x` expands PS4), the startup
-# files a child shell sources, the mail message and the `fc` editor.
-CODE_VARIABLES = (
-    "PS0", "PS1", "PS2", "PS3", "PS4", "PROMPT_COMMAND", "BASH_ENV", "ENV",
-    "MAILPATH",  # an interactive shell command-expands its `?message` on new mail
-    "FCEDIT",  # `fc` runs it as the editor
-    "BASH_ALIASES",  # defines aliases, like `alias`
-    "BASH_CMDS",  # maps a command name to the file bash runs for it, like `hash -p`
-)
-# Variables whose value changes how bash reads or runs the line: POSIX mode, the
-# compatibility level, the `set -o` / `shopt` options themselves, and the history
-# expansion characters.
-MODE_VARIABLES = ("POSIXLY_CORRECT", "BASH_COMPAT", "SHELLOPTS", "BASHOPTS", "histchars")
 _NAMES_MODE_VARIABLE = re.compile(
     r"(?:-[A-Za-z]*)?(?:" + "|".join(MODE_VARIABLES) + r")(?:\[.*\])?(?:\+?=.*)?$", re.S
 )
-# Variables whose write or `unset` changes the shell's own descriptors: unsetting
-# BASH_XTRACEFD closes the descriptor it names, also 0 (`BASH_XTRACEFD=0; unset
-# BASH_XTRACEFD; read x` reads from a closed stdin).
-FD_VARIABLES = ("BASH_XTRACEFD",)
 _NAMES_FD_VARIABLE = re.compile(
     r"(?:-[A-Za-z]*)?(?:" + "|".join(FD_VARIABLES) + r")(?:\[.*\])?(?:\+?=.*)?$", re.S
 )
@@ -82,24 +84,6 @@ _NAMES_CODE_VARIABLE = re.compile(
 )
 
 
-# Every builtin of bash 5.1-5.3 (`compgen -b`), and those of them that write no variable
-# their operands name. One that is in neither place is taken for a program, so a bash
-# version that adds a builtin needs a look at this list.
-_BUILTINS = frozenset(
-    (".", ":", "[", "alias", "bg", "bind", "break", "builtin", "caller", "cd", "command",
-     "compgen", "complete", "compopt", "continue", "declare", "dirs", "disown", "echo",
-     "enable", "eval", "exec", "exit", "export", "false", "fc", "fg", "getopts", "hash",
-     "help", "history", "jobs", "kill", "let", "local", "logout", "mapfile", "popd",
-     "printf", "pushd", "pwd", "read", "readarray", "readonly", "return", "set", "shift",
-     "shopt", "source", "suspend", "test", "times", "trap", "true", "type", "typeset",
-     "ulimit", "umask", "unalias", "unset", "wait")
-)
-_WRITES_NO_OPERAND = frozenset((":", "[", "cd", "echo", "false", "pwd", "test", "true", "type"))
-# The grammar leaves some reserved words as the command word (`! ! read x`, `time ! read x`).
-_RESERVED_WORDS = frozenset(
-    ("!", "[[", "]]", "{", "}", "case", "coproc", "do", "done", "elif", "else", "esac", "fi",
-     "for", "function", "if", "in", "select", "then", "time", "until", "while")
-)
 _MAY_WRITE = (_BUILTINS - _WRITES_NO_OPERAND) | _RESERVED_WORDS
 
 
@@ -176,11 +160,13 @@ _ASSIGNMENT_WORD = re.compile(_WIDE_NAME + r"(?:\[[^\]]*\])?\+?=")
 _MAY_BE_ASSIGNMENT = re.compile(_WIDE_NAME + r"(?:\[|\+?=)")
 
 
-def _assigns_after_time(words: list[Word], time_reserved: bool) -> bool:
+def _assigns_after_time(invocation: Invocation) -> bool:
     """Whether an assignment follows the reserved `time` (`time PATH=/tmp git`): the
     grammar parses it as a word, so it is in no ``Assignment``."""
-    i = 0
-    while time_reserved and i < len(words) and words[i].source == "time":
+    if invocation.kind != "command":
+        return False
+    words, i = invocation.words, 0
+    while invocation.time_reserved and i < len(words) and words[i].source == "time":
         i += 1
         if i < len(words) and words[i].source == "-p":
             i += 1
@@ -202,12 +188,23 @@ def _time_reserved(node: tree_sitter.Node) -> bool:
     return True
 
 
-# The reserved words bash knows where a command starts, but `time`, which the walker reads.
-# `in` is one only inside `for`, `select` and `case`.
-_COMMAND_KEYWORDS = frozenset(
-    ("!", "[[", "]]", "{", "}", "case", "coproc", "do", "done", "elif", "else", "esac", "fi",
-     "for", "function", "if", "select", "then", "until", "while")
-)
+def _displays_only(keyword: str, operands: list[Word]) -> bool:
+    """``declare``/``typeset``/``local`` with ``-p``, ``-f`` or ``-F`` display and assign
+    nothing. An option the walker cannot read may assign, or end the options
+    (``declare -"$x" -p …`` may be ``-- -p``), so it does not count."""
+    if keyword not in NAMEREF_BUILTINS:
+        return False
+    for word in operands:
+        if not _reads_as_written(word):  # `-p\<newline>x` is `-px` (#55)
+            return False
+        if word.text == "--" or not word.text.startswith(("-", "+")):
+            return False  # options end here (`declare PATH=/x -p` assigns)
+        # `-p`, `-f`, `-F` and `+p` display; `+f`/`+F` only turn an attribute off and
+        # still assign.
+        letters = "pfF" if word.text[0] == "-" else "p"
+        if any(c in word.text[1:] for c in letters):
+            return True
+    return False
 
 
 def _reserved_command(invocation: Invocation) -> bool:
@@ -223,6 +220,83 @@ def _reserved_command(invocation: Invocation) -> bool:
         if i < len(words) and words[i].source == "--":
             i += 1
     return i < len(words) and words[i].source in _COMMAND_KEYWORDS
+
+
+def _arguments(invocation: Invocation, *names: str) -> list[Word]:
+    """The words after the command word when that is one of ``names``, with ``command`` and
+    ``builtin`` in front and quotes looked through; else none."""
+    words = list(invocation.words)
+    if invocation.kind == "command":
+        head = _builtin_head(words, invocation.time_reserved)
+    else:
+        head = 0 if words else None  # the keyword, or the word it runs on into
+    return words[head + 1 :] if head is not None and words[head].text in names else []
+
+
+def _may_make_nameref(invocation: Invocation) -> bool:
+    """A nameref can alias any variable, also one bash runs as code
+    (`declare -n r=PS4; r='$(id)'; set -x; :`)."""
+    return any(
+        word.text.startswith("-") and (not word.literal or "n" in word.text[1:])
+        for word in _arguments(invocation, *NAMEREF_BUILTINS)
+    )
+
+
+def _sets_hash_path(invocation: Invocation) -> bool:
+    """`hash -p /x ls` makes a later `ls` run /x: command words stop meaning what they
+    say."""
+    return any(
+        not word.literal or (word.text.startswith("-") and "p" in word.text)
+        for word in _arguments(invocation, "hash")
+    )
+
+
+def _defines_alias(invocation: Invocation) -> bool:
+    """An alias changes how bash reads the lines after it, which this tree does not show
+    (`alias x='exec <payload'` then `x`)."""
+    return any(not w.literal or "=" in w.text for w in _arguments(invocation, "alias"))
+
+
+_NUMBER_SUBSCRIPT = re.compile(r"\[[0-9]+\]")
+_SUBSCRIPTED = re.compile(_NAME + r"(\[.*\])", re.S)
+
+
+def _unsets_subscript(invocation: Invocation) -> bool:
+    """bash evaluates an array subscript in an unset operand after quote removal, so a
+    quoted operand runs what the tree never parsed (`unset 'a[$(id)0]'`)."""
+    if invocation.kind == "unset":
+        operands = list(invocation.words[1:])
+    else:
+        operands = _arguments(invocation, "unset")
+    subscripts = (_SUBSCRIPTED.fullmatch(word.text) for word in operands)
+    return any(m and not _NUMBER_SUBSCRIPT.fullmatch(m.group(1)) for m in subscripts)
+
+
+def _prefix_option_unread(invocation: Invocation) -> bool:
+    return invocation.kind == "command" and (
+        _skip_prefixes(list(invocation.words), invocation.time_reserved) == UNREADABLE
+    )
+
+
+def _is_coproc(invocation: Invocation) -> bool:
+    """Whether bash reads this command as a coprocess: `coproc` is a reserved word only
+    unquoted and first, with nothing before it (an assignment or a redirect makes it the
+    command named `coproc`), or after a reserved `time` and its options. `coproc cmd` runs
+    cmd in a subshell whose stdin and stdout are pipes to the shell; the grammar reads
+    `coproc` as the command word and misparses `coproc NAME { …; }`, so no fact about it
+    holds (#26)."""
+    if invocation.kind != "command" or not invocation.time_reserved:
+        return False
+    words, i = [w.source.replace("\\\n", "") for w in invocation.words], 0
+    # Every reserved `time` and its options, and every `!` the grammar left as a word
+    # (`time ! coproc …`, `! ! coproc …`); an option other than `-p` is skipped too, which
+    # fails closed.
+    while words[i : i + 1] in (["time"], ["!"]):
+        reserved = words[i]
+        i += 1
+        while reserved == "time" and i < len(words) and words[i].startswith("-"):
+            i += 1
+    return words[i : i + 1] == ["coproc"]
 
 
 def _skip_prefixes(words: list[Word], time_reserved: bool = True) -> int | None:
@@ -275,53 +349,6 @@ def command_head(invocation: Invocation) -> Word | None:
     return words[i]
 
 
-# Builtins that run shell code the walker does not see.
-SHELL_RUNNERS = ("eval", "source", ".", "fc")  # `fc` re-runs history lines
-# Builtins that install code to run later, which the walker does not see (`trap '…' DEBUG`
-# runs before every later command).
-CODE_LATER = ("trap", "alias")  # an alias runs its text where it is used
-BUILTIN_PREFIXES = ("command", "builtin")
-# Builtins that take shell code in an option, by the option letters that do.
-# `enable -f` loads a shared object into the shell: native code the walker does not see.
-CODE_OPTIONS = {
-    "mapfile": "C", "readarray": "C", "complete": "CF", "compgen": "CF", "bind": "x", "enable": "f",
-    "jobs": "x",  # `jobs -x cmd` runs cmd in the current shell
-}
-
-
-# --- Options that change how bash reads the line -------------------------------------
-#
-# The facts assume history expansion off, POSIX mode off, `keyword` off and
-# `interactive_comments` on (architecture §3.2). A line that changes one of them makes
-# bash read or run its later commands differently (`set -H` then `!!` on the next line;
-# `set -o posix` then `time -p cmd`; `set -k` then `echo a=b`). Only the options below are
-# trusted, by direction; any other, or one the walker cannot read, makes the tree untrusted.
-_SET_LETTERS_SAFE = {"-": frozenset("abefhmnptuvxBCEPT"), "+": frozenset("abefhmnptuvxBCEPTHk")}
-_SET_NAMES = frozenset(
-    ("allexport", "braceexpand", "emacs", "errexit", "errtrace", "functrace", "hashall",
-     "ignoreeof", "monitor", "noclobber", "noexec", "noglob", "nolog", "notify", "nounset",
-     "onecmd", "physical", "pipefail", "privileged", "verbose", "vi", "xtrace")
-)
-_SET_NAMES_SAFE = {
-    "-": _SET_NAMES | {"interactive-comments"},
-    "+": _SET_NAMES | {"histexpand", "history", "keyword", "posix"},
-}
-_SHOPT_NAMES = frozenset(
-    ("autocd", "cdable_vars", "cdspell", "checkhash", "checkjobs", "checkwinsize", "cmdhist",
-     "direxpand", "dirspell", "dotglob", "execfail", "failglob", "force_fignore",
-     "globasciiranges", "globskipdots", "globstar", "gnu_errfmt", "histappend", "histreedit",
-     "histverify", "hostcomplete", "huponexit", "inherit_errexit", "lithist",
-     "localvar_inherit", "localvar_unset", "mailwarn", "no_empty_cmd_completion",
-     "nocaseglob", "nocasematch", "noexpand_translation", "nullglob", "progcomp",
-     "progcomp_alias", "shift_verbose", "sourcepath", "varredir_close", "xpg_echo")
-)
-_SHOPT_NAMES_SAFE = {
-    "s": _SHOPT_NAMES | {"interactive_comments"},
-    "u": _SHOPT_NAMES | {"extglob", "expand_aliases", "extdebug", "extquote", "lastpipe",
-                         "promptvars", "patsub_replacement", "assoc_expand_once"},
-}
-
-
 def _changes_line_reading(invocation: Invocation) -> bool:
     """Whether ``invocation`` is ``set`` or ``shopt`` (``command`` / ``builtin`` in front
     looked through) setting an option outside the trusted lists above."""
@@ -335,9 +362,6 @@ def _changes_line_reading(invocation: Invocation) -> bool:
     if head.text == "set":
         return _set_changes_reading(args)
     return _shopt_changes_reading(args)
-
-
-_ENABLE_LISTING = frozenset("apsn")  # with no name, these only list builtins
 
 
 def _rebinds_names(invocation: Invocation) -> bool:
@@ -515,15 +539,9 @@ def _exec_changes_stdin(invocation: Invocation) -> bool:
     return any(_stdin_after(r, TERMINAL) is not TERMINAL for r in invocation.redirects)
 
 
-# Builtins that write variables they are given.
-_VARIABLE_WRITERS = ("read", "printf", "mapfile", "readarray", "getopts", "wait")
-
-_DESTINATION_OPTIONS = {"read": "a", "printf": "v", "wait": "p", "mapfile": "", "readarray": "", "getopts": ""}
-_DESTINATION_OPERANDS = {"read": "all", "printf": None, "wait": None, "mapfile": 0, "readarray": 0, "getopts": 1}
 # A `%n` conversion in a printf format writes the count printed so far to the variable
 # its argument names (`printf %n "$v"`); flags and length modifiers may come between.
 _PRINTF_COUNT = re.compile(r"%[^a-zA-Z%]*[hlLqjzt]*n")
-_DATA_OPTIONS = {"read": "dinNptu", "printf": "", "wait": "", "mapfile": "dnOsuCc", "readarray": "dnOsuCc", "getopts": ""}
 
 
 def _destinations(head: str, words: list[tuple[str, bool]]) -> tuple[list[str], bool]:

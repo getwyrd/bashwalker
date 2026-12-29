@@ -71,7 +71,8 @@ tags:
   late state is retried (an asset or digest not shown yet), and a wrong one (another
   target, an asset this run did not build, a different digest, a tag on another commit)
   refuses at once. After publishing, the release is read by ID again and its files checked. Its build tools
-  are hash-pinned and every action is pinned to a commit. Each file gets a Sigstore
+  are hash-pinned, so are the dependencies the tests run with, here and in `ci` (#195), and
+  every action is pinned to a commit. Each file gets a Sigstore
   build-provenance attestation, so a caller can check that a wheel was built by this
   workflow from a given commit. Release tags can't be moved or deleted. A way to publish
   a file this workflow didn't build, or from a commit that didn't pass `ci`, crosses this

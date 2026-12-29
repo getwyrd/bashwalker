@@ -21,7 +21,7 @@ import tree_sitter
 import tree_sitter_bash
 
 import bashwalker
-from bashwalker import continuations, core, grammar, walker
+from bashwalker import arithmetic, continuations, core, grammar, reasons, walker
 
 # Rule 1: one input per feature tree-sitter-bash reads differently from bash.
 UNTRUSTED = {
@@ -2867,8 +2867,7 @@ def test_rule5_the_parse_budget_is_the_callers():
     for text in (line, "echo hello", "a" * 8192):
         with pytest.raises(bashwalker.ParseRefused, match="^parse budget exceeded$"):
             bashwalker.walk(text, bashwalker.Limits(max_parse_seconds=0))
-    # Each parse gets the budget: also the one of the line without its continuations, and
-    # the one of a `[ … ]` test.
+    # Each parse gets the budget, the one of the line without its continuations too.
     seen = []
 
     def parse(source, max_seconds):
@@ -2878,10 +2877,8 @@ def test_rule5_the_parse_budget_is_the_callers():
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr("bashwalker.core.parse_source", parse)
         patch.setattr("bashwalker.continuations.parse_source", parse)
-        patch.setattr("bashwalker.arithmetic.parse_source", parse)
-        for line in ("a\\\nb", "[ -f foo ]"):
-            bashwalker.walk(line, bashwalker.Limits(max_parse_seconds=7))
-    assert seen == [7, 7, 7, 7]
+        bashwalker.walk("a\\\nb", bashwalker.Limits(max_parse_seconds=7))
+    assert seen == [7, 7]
 
 
 def test_rule5_oversized_text_is_refused_before_encoding():
@@ -3363,7 +3360,7 @@ def test_a_name_with_a_letter_outside_ascii_is_not_proven(command):
 
 def test_modules_import_only_from_the_ones_before_them():
     """#184: the order of architecture §5.1, so no import cycle can grow."""
-    order = ["facts", "words", "grammar", "checks", "arithmetic", "trust", "continuations",
+    order = ["reasons", "bash_data", "facts", "words", "grammar", "checks", "arithmetic", "trust", "continuations",
              "walker", "core", "__init__"]
     package = Path(bashwalker.__file__).parent
     assert sorted(p.stem for p in package.glob("*.py")) == sorted(order)
@@ -3374,8 +3371,11 @@ def test_modules_import_only_from_the_ones_before_them():
             if isinstance(node, ast.Import):
                 imported |= {alias.name for alias in node.names}
             elif isinstance(node, ast.ImportFrom):
-                assert node.level == 0 and node.module != "bashwalker", name  # one form only
-                imported.add(node.module)
+                assert node.level == 0, name  # one form only
+                if node.module == "bashwalker":  # `from bashwalker import reasons`
+                    imported |= {f"bashwalker.{alias.name}" for alias in node.names}
+                else:
+                    imported.add(node.module)
         own = {m.removeprefix("bashwalker.") for m in imported if m.startswith("bashwalker")}
         assert own <= set(order[:i]), name
         if name in ("facts", "words"):
@@ -3386,3 +3386,151 @@ def test_core_keeps_the_names_callers_import():
     """#184: nl-shell imports `DECLARATION_BUILTINS` from it."""
     for name in ("DECLARATION_BUILTINS", "SHELL_RUNNERS", "CODE_LATER", "HANDLERS", "walk"):
         assert hasattr(core, name)
+
+
+# A line that gives each reason a tree can be untrusted for (#188).
+REASON_LINES = {
+    "SYNTAX_ERROR": "cat <>f",
+    "MISSING_TOKEN": "echo x 2>",
+    "BACKSLASH_NEWLINE": "A=x\\\ny",
+    "UNREMOVED": "printf %s `printf %s 'a\\\nb'`",
+    "WORD_ACROSS_WHITESPACE": "inside [ ]",
+    "DOLLAR_JOINED": "<$ cat x",
+    "COMMAND_ACROSS_LINES": "A=1 <x\nls",
+    "REDIRECT_ACROSS_LINES": "cat >\ny",
+    "CONSTRUCT_WORD_SPLIT": "for f in x\ry; do :; done",
+    "EXTGLOB": "case x in @(a|b)) :;; esac",
+    "BANG_AFTER_PIPE": "cat | ! :",
+    "HEREDOC_DELIMITER": "cat <<\\E\nx\nE",
+    "HEREDOC_DASH": "cat <<-E\n\tx\nE",
+    "HEREDOCS_ON_ONE_LINE": "cat <<A <<B\na\nA\nb\nB",
+    "HEREDOC_UNPLACED": "echo $[1 << 2]",
+    "HEREDOC_BODY_MISPLACED": "cat <<E\n\rE\nE",
+    "HEREDOC_END": "cat <<E\nhi\n E\nE",
+    "HEREDOC_ARGUMENT_SPLIT": "printf '[%s]' <<E a\rb\nhello\nE",
+    "HEREDOC_BACKTICK": "cat <<E\n`x`\nE",
+    "BACKTICK_NESTED": "echo `echo \\`x\\``",
+    "BACKTICK_BACKSLASH": 'echo `echo "\\$HOME"`',
+    "BACKTICKS_MERGED": "a `b`  `c` d",
+    "UNREAD_EXPANSION": "echo ${x#$(id)}",
+    "UNREAD_DEFAULT": "[[ a =~ ${A[1]} ]]",
+    "KEPT_QUOTES": "echo \"${X:-$'\\\\'}\"",
+    "BRACE_SUBSTITUTION": "echo ${ echo x; }",
+    "PROMPT_EXPANSION": 'echo " ${x@P}"',
+    "UNPROVEN_ARITHMETIC": "((X))",
+    "QUOTED_SUBSCRIPT": "a['$(touch m)0']=1",
+    "QUOTED_ARITHMETIC": ": $(( '$(touch m)0' ))",
+    "ASSIGNED_SUBSTITUTION": "x=$'\\x24(touch m)'",
+    "DECLARATION_SUBSCRIPT": "declare A[1+2]=(x)y",
+    "UNSET_SUBSCRIPT": "unset -v a[$i]",
+    "BRACKET_REDIRECT": "[ a > b ]",
+    "BRACKET_JOINED": "\\ [ x ]",
+    "BRACKET_OPERATOR": "[ ( a ) ]",
+    "BRACKET_UNSPLIT": "[ x == a(b) ]",
+    "TEST_CLOSE_INSIDE_WORD": "[[ ]] ]]",
+    "TEST_UNSPLIT": "[[ x == a\\|b ]]",
+    "TEST_SYNTAX": "[[ -n\nx ]]",
+    "COMPARISON_SIDE_UNSPLIT": "[[ == =~ < ]]",
+    "COMPARISON_NO_RIGHT_SIDE": "[[ a == ( b ) ]]",
+    "ASSIGNMENT_NAME": "1a=1 ls",
+    "INDIRECT_ASSIGNMENT": "echo ${!1:=y}",
+    "ASSIGNMENT_AFTER_DESCRIPTOR": "0<<<w B=2",
+    "ASSIGNMENT_AFTER_TIME": "time GIT_DIR=x A=$y git push",
+    "DESCRIPTOR_IS_TARGET": "cat >&2>/dev/null",
+    "DESCRIPTOR_IS_WORD": "echo y 2147483648>&2",
+    "DESCRIPTOR_AFTER_ESCAPE": "cat \\;0>&-",
+    "REDIRECT_OPERAND_SPLIT": "cat </dev/null y\rz",
+    "WORD_AFTER_CLOSE": "cat <&- y",
+    "REDIRECT_TARGET_END": "cat </dev/null\r y",
+    "REDIRECT_TARGET_START": "cat > \r /dev/null",
+    "WORDS_WITHOUT_COMMAND": "{ cat; } <a b",
+    "COMMAND_NAME_SPLIT": "A=(x)y let X",
+    "RESERVED_WORD_COMMAND": "time ]]",
+    "CLOSE_AS_COMMAND": "]] x",
+    "COPROC": "! ! coproc cat",
+    "PREFIX_OPTION": 'command -"$opt" let X',
+    "CODE_VARIABLE_SET": "PS4=x",
+    "READING_OPTION_SET": "set -H",
+    "XTRACEFD_SET": "BASH_XTRACEFD=x",
+    "UNSEEN_CODE": "eval x; cat",
+    "NAMEREF": "declare -gn r=PS4",
+    "ALIAS": "command alias x=y",
+    "HASH_PATH": "hash -p /tmp/evil ls; ls",
+    "ENABLE": "enable $x",
+}
+
+
+def test_every_reason_has_a_line_that_gives_it():
+    named = {k: v for k, v in vars(reasons).items() if k.isupper()}
+    assert sorted(named) == sorted(REASON_LINES)
+    assert len(set(named.values())) == len(named)
+    for name, line in REASON_LINES.items():
+        assert named[name] in bashwalker.walk(line).untrusted, name
+
+
+def test_no_reason_is_written_out_where_it_is_used():
+    """Each comes from ``bashwalker.reasons``, so the test above sees them all."""
+    for path in Path(bashwalker.__file__).parent.glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and node.args and "note" in (
+                getattr(node.func, "id", ""), getattr(node.func, "attr", "").split("_")[0]
+            ):
+                assert not isinstance(node.args[0], (ast.Constant, ast.JoinedStr)), (
+                    path.name, node.lineno)
+
+
+def test_a_continuation_stays_in_what_is_shown_and_not_in_what_is_read():
+    """#186: a published source or display is the line as written; a name, a descriptor and
+    an operator are what bash reads, with the backslash-newline removed."""
+    c = "\\\n"
+    walk = bashwalker.walk(f"A{c}B=x{c}y pri{c}ntf a{c}b 1{c}2>/dev/nu{c}ll")
+    (assignment,), (invocation,) = walk.assignments, walk.invocations
+    assert (assignment.name, assignment.value.text, assignment.value.source) == (
+        "AB", "xy", f"x{c}y")
+    assert [(w.text, w.source) for w in invocation.words] == [
+        ("printf", f"pri{c}ntf"), ("ab", f"a{c}b")]
+    (out,) = invocation.redirects
+    assert (out.descriptor, out.target.text, out.target.source, out.display) == (
+        "12", "/dev/null", f"/dev/nu{c}ll", f"1{c}2>/dev/nu{c}ll")
+    (feed,) = bashwalker.walk(f"cat <<<w{c}x").invocations[0].redirects
+    assert (feed.target.text, feed.display) == ("wx", f"<<<w{c}x")
+
+    assert bashwalker.walk(f"f{c}oo() {{ :; }}").functions == ["foo"]
+    (declared,) = bashwalker.walk(f"export F{c}OO=b{c}r").assignments
+    assert (declared.name, declared.value.text) == ("FOO", "br")
+    (test,) = bashwalker.walk(f"[ a{c}b = c ]").invocations
+    assert [w.source for w in test.words] == ["[", f"a{c}b", "=", "c", "]"]
+    walk = bashwalker.walk(f"[[ x =={c} a{c}b ]]")
+    assert [(w.role, w.word.text, w.word.source) for w in walk.construct_words] == [
+        ("test_operand", "x", "x"), ("test_pattern", "ab", f"a{c}b")]
+    walk = bashwalker.walk(f"[[ 1 -e{c}q 1 ]]")
+    assert [w.word.text for w in walk.construct_words] == ["1", "1"]
+
+    # A continuation in single quotes stays text, so the whole line is walked as written.
+    walk = bashwalker.walk(f"A=(x)y B[\"1{c}2\"]=1 printf 'a{c}b'")
+    assert [w.text for w in walk.invocations[0].words] == ["printf", f"a{c}b"]
+
+
+def test_the_command_checks_read_the_words_the_walk_reports(monkeypatch):
+    """#190: one reading of each command. A `[ … ]` test is not parsed a second time."""
+    assert bashwalker.walk("unset A >/dev/null 'b[$(id)]'").untrusted
+    # Words under a redirect that hold the command itself stay unproven.
+    for line in ("command >/dev/null let X", "command >/dev/null printf ok"):
+        assert reasons.UNPROVEN_ARITHMETIC in bashwalker.walk(line).untrusted, line
+    # So does an operand the grammar left in pieces it cannot name.
+    for line in ("declare A[1]=(x)y}", "declare A[1]=(x)OPTIND", "export A=$(x)\\=1"):
+        assert reasons.UNPROVEN_ARITHMETIC in bashwalker.walk(line).untrusted, line
+    for line in ("co\\\nproc echo hi", "ti\\\nme coproc echo hi"):
+        assert reasons.COPROC in bashwalker.walk(line).untrusted, line
+    # The second reading took these for something else. bash 5.1-5.3 take `{fd}` for the
+    # redirect's descriptor, and run a command named `[[`, which evaluates nothing.
+    assert bashwalker.walk("export >/dev/null A=1 {fd}>>f").untrusted == ()
+    assert bashwalker.walk("time [\\[ -v a[X] ]]").untrusted == ()
+
+    parses = []
+    parse = core.parse_source
+    for module in (core, continuations, arithmetic):
+        if hasattr(module, "parse_source"):
+            monkeypatch.setattr(module, "parse_source", lambda b, *a: parses.append(b) or parse(b, *a))
+    assert bashwalker.walk("; ".join(["[ a ]"] * 100)).untrusted == ()
+    assert len(parses) == 1

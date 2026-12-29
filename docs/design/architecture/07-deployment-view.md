@@ -58,6 +58,10 @@ process and starts nothing. CI tests it on Linux.
 | `python-3-11` | ubuntu-latest, Python 3.11 | The test suite on the oldest supported Python |
 | `differential (bash 5.1/5.2/5.3)` | ubuntu-latest, Python 3.14 | The differential test against each bash release, built from source by `scripts/build_bash.py` |
 
+Each job, and the release's test jobs, install the dependencies from the hash-locked
+`.github/ci/requirements.txt`. Its tree-sitter pins must equal those of `pyproject.toml`
+(`.github/ci/test_requirements.py`), so a grammar bump changes both files (#195).
+
 All of these are required on `main`, along with `dco`, `docs-check`, `docs-immutability`
 and `require-linked-issue` (`.github/required-checks.txt`). CodeQL, Dependabot, secret
 scanning and OpenSSF Scorecard run as well (SECURITY.md).

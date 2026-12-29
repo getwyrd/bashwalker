@@ -35,4 +35,4 @@ where = ["src"]
 # Tests import from src/ directly, never from an installed copy, so a test always runs
 # against the tree it sits in.
 pythonpath = ["src"]
-testpaths = ["tests", ".github/release"]
+testpaths = ["tests", ".github/release", ".github/ci"]

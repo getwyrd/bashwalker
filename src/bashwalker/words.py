@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 
+from bashwalker.bash_data import _BRACE_SUBSTITUTION_STARTS, _MAX_DESCRIPTOR
 from bashwalker.facts import Word, WordPart
 
 
@@ -242,7 +243,7 @@ def _expansion_end(s: str, i: int, depth: int = 0) -> int | None:
     if c in "<>":
         return _nested_end(s, i + 2, ")", depth) if after == "(" else None
     if after == "{":
-        if s[i + 2 : i + 3] in (" ", "\t", "\n", "|"):
+        if s[i + 2 : i + 3] in _BRACE_SUBSTITUTION_STARTS:
             return None  # bash 5.3 `${ cmd; }` or `${| cmd; }`: a command, which may hold `}`
         return _nested_end(s, i + 2, "}", depth)
     if after == "(":
@@ -725,10 +726,8 @@ def _is_descriptor_token(text: str) -> bool:
     ``echo secret>out`` keeps ``secret``, ``rm ١>x`` keeps ``١`` (not an ASCII digit) and
     ``rm {a,b}>x`` keeps ``{a,b}`` (brace expansion), all as arguments."""
     if _NUMBER_DESCRIPTOR.fullmatch(text):
-        # bash 5.3 reads a number past INT_MAX as a word (`echo y 2147483648>&2` prints
+        # bash reads a number past INT_MAX as a word (`echo y 2147483648>&2` prints
         # `y 2147483648`), #82.
-        # Compared as digits: `int()` refuses a string of more than 4,300 digits, which
-        # fits in the input cap.
-        digits = text.lstrip("0") or "0"
-        return len(digits) < 10 or (len(digits) == 10 and digits <= "2147483647")
+        digits, most = text.lstrip("0") or "0", _MAX_DESCRIPTOR
+        return len(digits) < len(most) or (len(digits) == len(most) and digits <= most)
     return bool(_NAMED_DESCRIPTOR.fullmatch(text))

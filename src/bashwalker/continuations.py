@@ -7,6 +7,7 @@ import bisect
 
 import tree_sitter
 
+from bashwalker import reasons
 from bashwalker.grammar import _escaped, _iter_nodes, parse_source
 from bashwalker.trust import _backtick_body, _heredoc_start, _kept_quotes
 
@@ -15,7 +16,6 @@ from bashwalker.trust import _backtick_body, _heredoc_start, _kept_quotes
 _KEPT_SPANS = frozenset((
     "raw_string", "ansi_c_string", "comment", "heredoc_body", "heredoc_start", "heredoc_end",
 ))
-UNREMOVED = "backslash-newline the walker could not remove"
 
 
 def _continuations(source: bytes) -> list[int]:
@@ -99,7 +99,7 @@ def _normalized(
         return None
     kept, unclear = _continuation_in(tree.root_node, at)
     if unclear:
-        return UNREMOVED
+        return reasons.UNREMOVED
     if kept or _in_quoted_heredoc(tree.root_node, data, at):
         return None
     pieces, last = [], 0
@@ -114,5 +114,5 @@ def _normalized(
     heredocs = [sum(1 for n in _iter_nodes(t.root_node) if n.type == "heredoc_redirect")
                 for t in (tree, joined)]
     if kept or unclear or heredocs[0] != heredocs[1]:
-        return UNREMOVED
+        return reasons.UNREMOVED
     return joined, text, removed

@@ -4,22 +4,30 @@ facts of Rule 3."""
 from __future__ import annotations
 
 import bisect
+import itertools
 import re
-from collections.abc import Callable
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 
 import tree_sitter
 
-from bashwalker.arithmetic import _ARITHMETIC_TESTS, _word_pure
-from bashwalker.checks import (
+from bashwalker import reasons
+from bashwalker.arithmetic import _DECLARED_NAME, _word_pure
+from bashwalker.bash_data import (
     DECLARATION_BUILTINS,
-    NAMEREF_BUILTINS,
-    UNREADABLE,
+    _ARITHMETIC_TESTS,
+    _BASH_INTEGERS,
+    _TEST_BINARY,
+    _TEST_UNARY,
+)
+from bashwalker.checks import (
     _ASSIGNMENT_WORD,
     _LOOPS,
     _MAY_BE_ASSIGNMENT,
-    _assigns_after_time,
+    _NUMBER_SUBSCRIPT,
     _builtin_head,
+    _displays_only,
     _exec_changes_stdin,
     _may_rerun,
     _moves_stdin,
@@ -56,12 +64,13 @@ from bashwalker.grammar import (
     _exact,
     _heredoc_runs,
     _is_bracket_test,
+    _is_whole_word,
     _iter_nodes,
+    _join_touching,
     _lenient,
     _metachar_or_edge,
-    _node_text,
     _opening,
-    _touch,
+    _span,
     _unescaped_metachar,
     named_kinds,
 )
@@ -139,12 +148,12 @@ class Walker:
         removed: list[int] | None = None,
     ) -> None:
         # The text the tree was parsed from. With line continuations removed (#118) it is
-        # what bash reads: every offset, node text and check works on it. ``written`` is
-        # the line as written, and ``removed`` where in ``source`` each removed
-        # backslash-newline was; ``text``, ``span`` and ``position`` map back to it, so
-        # every fact shows the line as written.
+        # what bash reads: every offset, ``read()`` and check works on it. ``line`` is the
+        # line as written, and ``removed`` where in ``source`` each removed
+        # backslash-newline was; ``written()`` and ``position()`` map back to it, so every
+        # fact shows the line as written.
         self.source = source
-        self.written = source if written is None else written
+        self.line = source if written is None else written
         self.removed = removed or []
         self.layer = layer
         self.limits = limits
@@ -174,7 +183,24 @@ class Walker:
         # Every shell environment, a parent before its subshells, and per invocation (in
         # the same order) the one it runs in.
         self.shells: list[Shell] = []
+        # Whether a command's words were put together from places where the grammar reads
+        # another command: arithmetic in it is then not proven (`_unproven_arithmetic`).
+        self.regrouped = False
         self.shell_of: list[Shell] = []
+
+    @contextmanager
+    def own_records(self) -> Iterator[tuple[list[Assignment], list[Word]]]:
+        """The assignments and words published inside the ``with``, moved from the walk to
+        lists of their own when it ends. The caller adds them to the walk, changed as it
+        needs, once and in source order. A record is moved once for each command around it,
+        at most ``max_depth`` times, so the work stays linear (Rule 5, #76)."""
+        assignments, words = self.layer.assignments, self.layer.words
+        own: tuple[list[Assignment], list[Word]] = [], []
+        assignments_from, words_from = len(assignments), len(words)
+        yield own
+        own[0].extend(assignments[assignments_from:])
+        own[1].extend(words[words_from:])
+        del assignments[assignments_from:], words[words_from:]
 
     def new_shell(self, parent: Shell | None, in_function: bool = False) -> Shell:
         shell = Shell(parent, in_function)
@@ -200,21 +226,29 @@ class Walker:
         if feature not in self.layer.untrusted:
             self.layer.untrusted += (feature,)
 
-    def text(self, node: tree_sitter.Node) -> str:
-        return self.span(node.start_byte, node.end_byte)
+    # A node has two texts when the line has a continuation. What the walk publishes as the
+    # source takes the first, a name or a check the second.
 
-    def joined(self, node: tree_sitter.Node) -> str:
-        """The node's text as bash reads it, its line continuations removed: for a name,
-        which checks and callers compare (`PS\\<newline>4` is `PS4`, #129)."""
-        return _exact(self.source[node.start_byte : node.end_byte])
+    def written(self, node: tree_sitter.Node) -> str:
+        """The node's text as written, for a published ``source`` or ``display``."""
+        return self.written_span(node.start_byte, node.end_byte)
 
-    def span(self, start: int, end: int) -> str:
+    def written_span(self, start: int, end: int) -> str:
         """The text from ``start`` to ``end`` as written: with the line continuations
         removed inside it put back (`al\\<newline>pha`), so ``make_word`` reads it as bash
         does and its parts join to the source."""
         if not self.removed:
             return _exact(self.source[start:end])
-        return _exact(self.written[self.position(start) : self.position(end, True)])
+        return _exact(self.line[self.position(start) : self.position(end, True)])
+
+    def read(self, node: tree_sitter.Node) -> str:
+        """The node's text as bash reads it, its line continuations removed: for a name or
+        an operator, which checks and callers compare (`PS\\<newline>4` is `PS4`, #129)."""
+        return self.read_span(node.start_byte, node.end_byte)
+
+    def read_span(self, start: int, end: int) -> str:
+        """The text from ``start`` to ``end`` as bash reads it."""
+        return _exact(self.source[start:end])
 
     def position(self, offset: int, end: bool = False) -> int:
         """Where ``offset`` of the parsed text is in the line as written. A removed
@@ -306,6 +340,24 @@ def _consumed(stdin: Stdin, substituted: bool) -> Stdin:
     return stdin
 
 
+def _perform_redirects(
+    walker: Walker, nodes, ctx: Ctx, depth: int
+) -> tuple[list[Redirect], Stdin]:
+    """The records of the redirects ``nodes`` and the stdin after them. bash performs them
+    left to right and expands each just before, so a substitution in one reads the stdin
+    the earlier ones set (`: </x >"$(bash)"` runs /x)."""
+    records: list[Redirect] = []
+    stdin = ctx.stdin
+    for node in nodes:
+        before = walker.substitutions
+        visited = walker.visit(node, replace(ctx, stdin=stdin), depth + 1)
+        stdin = _consumed(stdin, walker.substitutions != before)
+        for record in visited:
+            records.append(record)
+            stdin = _stdin_after(record, stdin)
+    return records, stdin
+
+
 def _apply_compound(walker: Walker, bound: tuple, ctx: Ctx, depth: int) -> Ctx:
     """Redirects on a compound command: record them, and let them set the stdin the
     commands inside inherit.
@@ -313,14 +365,7 @@ def _apply_compound(walker: Walker, bound: tuple, ctx: Ctx, depth: int) -> Ctx:
     A literal feed is never passed on: the commands inside share it, so one can consume
     part of it before the next reads (``{ read -N 1 s; bash; } <<<'#cmd'`` gives ``bash``
     ``cmd``), and a loop reads on where the last pass stopped. They get ``unknown``."""
-    stdin = ctx.stdin
-    for node in bound:
-        # Each redirect's substitutions read the stdin the earlier ones set.
-        before = walker.substitutions
-        visited = walker.visit(node, replace(ctx, stdin=stdin), depth + 1)
-        stdin = _consumed(stdin, walker.substitutions != before)
-        for record in visited:
-            stdin = _stdin_after(record, stdin)
+    _, stdin = _perform_redirects(walker, bound, ctx, depth)
     if stdin.kind == "literal":
         stdin = UNKNOWN
     return replace(ctx, stdin=stdin)
@@ -332,7 +377,7 @@ def _error(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> Non
             child.child_count == 0 and child.is_error
         )
         if loose:
-            text = walker.text(child)
+            text = walker.written(child)
             if child.is_named and not any(c in text for c in "<>"):
                 continue
             walker.layer.redirects.append(
@@ -365,33 +410,27 @@ def _bracket_words(
     """The byte spans of the words bash splits a `[ … ]` test into, from `[` to `]`, or
     None when the tree holds a node the walker does not know there. Tokens in ``skip``
     (a loose `<`/`>` and its target) are not words; their spans go to ``skipped``."""
-    pieces: list[tuple[int, int]] = []
+    pieces: list[tree_sitter.Node] = []
     stack = list(node.children)  # iterative, as in `_bracket_operators`
     while stack:
         n = stack.pop()
         if n.id in skip:
             skipped.append((n.start_byte, n.end_byte))
         elif not n.is_named or n.type in _TEST_WORDS:
-            pieces.append((n.start_byte, n.end_byte))
+            pieces.append(n)
         elif n.type == "extglob_pattern":
             # The right side of `==`/`!=` (`[ a == b* ]`): one word to bash, unless the
             # grammar read it across an unescaped metacharacter: whitespace ends the word,
             # and `(`, `|` and the like are shell syntax (`[ x == a(b) ]` is an error).
             if _unescaped_metachar(n.text):
                 return None
-            pieces.append((n.start_byte, n.end_byte))
+            pieces.append(n)
         elif n.type in _TEST_EXPRESSIONS:
             stack.extend(n.children)
         else:
             return None
-    # Pieces with no space between them are one bash word (`a"b"`), as in `_simple`.
-    words: list[list[int]] = []
-    for start, end in sorted(pieces):
-        if words and _touch(words[-1][1], start):
-            words[-1][1] = end
-        else:
-            words.append([start, end])
-    return [(start, end) for start, end in words]
+    pieces.sort(key=lambda n: (n.start_byte, n.end_byte))
+    return [_span(word) for word in _join_touching(pieces)]
 
 
 def _test_command(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
@@ -416,7 +455,7 @@ def _test_command(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ())
             readable=False,
             output=False,
             feed=None,
-            display=walker.span(token.start_byte, end),
+            display=walker.written_span(token.start_byte, end),
             heredoc_operator=False,
             start=walker.position(token.start_byte),
             in_test=True,
@@ -438,32 +477,26 @@ def _test_command(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ())
     # blank space, so the words cover the test as bash splits it.
     covered = sorted((spans or []) + skipped)
     gaps_ok = spans is not None and all(
-        re.fullmatch(r"[ \t]+", walker.span(a_end, b_start))
+        re.fullmatch(r"[ \t]+", walker.read_span(a_end, b_start))
         for (_, a_end), (b_start, _) in zip(covered, covered[1:])
     )
-    if spans is None or not gaps_ok or not spans or walker.span(*spans[0]) != "[":
+    if spans is None or not gaps_ok or not spans or walker.read_span(*spans[0]) != "[":
         # Still an invocation of `[`, with the rest as one word the walker cannot read.
-        walker.note_untrusted("[ … ] test the walker cannot split into words")
-        rest = walker.span(node.children[0].end_byte, node.end_byte)
+        walker.note_untrusted(reasons.BRACKET_UNSPLIT)
+        rest = walker.written_span(node.children[0].end_byte, node.end_byte)
         words = [Word(text="[", literal=True, source="["),
                  Word(text=rest, literal=False, source=rest)]
     else:
-        words = [make_word(walker.span(start, end)) for start, end in spans]
+        words = [make_word(walker.written_span(start, end)) for start, end in spans]
         # A lone `[` is no glob pattern for bash (it needs a closing `]` in the same word),
         # so the command name is literal.
         words[0] = Word(text="[", literal=True, source="[")
     walker.layer.words.extend(words)
 
-    records: list[Redirect] = []
-    stdin = ctx.stdin
-    for child in sorted(bound, key=lambda n: n.start_byte):
-        before = walker.substitutions
-        visited = walker.visit(child, replace(ctx, stdin=stdin, command_stdin=ctx.stdin),
-                               depth + 1)
-        stdin = _consumed(stdin, walker.substitutions != before)
-        for record in visited:
-            records.append(record)
-            stdin = _stdin_after(record, stdin)
+    records, stdin = _perform_redirects(
+        walker, sorted(bound, key=lambda n: n.start_byte),
+        replace(ctx, command_stdin=ctx.stdin), depth,
+    )
     if any(r.operator in INPUT_OPERATORS or r.operator == "<>" for r in loose):
         stdin = UNKNOWN  # a loose `<` inside the test reads a file the tree does not give
     walker.add_invocation(
@@ -488,33 +521,23 @@ _PATTERN_OPERATORS = ("==", "=", "!=")
 def _publish(walker: Walker, pieces: list[tuple[tree_sitter.Node, str]]) -> None:
     """Record the words bash reads from ``pieces`` (node, role) as ``ConstructWord``s.
     Pieces of one role with no space between them are one bash word, as in `_simple`."""
-    groups: list[list] = []
-    for node, role in sorted(pieces, key=lambda p: p[0].start_byte):
-        if node.type == "comment":
-            continue
-        if (groups and _touch(groups[-1][1], node.start_byte)
-                and groups[-1][2] == role):
-            groups[-1][1] = node.end_byte
-        else:
-            groups.append([node.start_byte, node.end_byte, role])
-    for start, end, role in groups:
-        if not (_metachar_or_edge(walker.source, start - 1)
-                and _metachar_or_edge(walker.source, end)):
+    pieces = sorted((p for p in pieces if p[0].type != "comment"), key=lambda p: p[0].start_byte)
+    words = [
+        (_span(word), role)
+        for role, run in itertools.groupby(pieces, key=lambda p: p[1])
+        for word in _join_touching(node for node, _ in run)
+    ]
+    for (start, end), role in words:
+        if not _is_whole_word(walker.source, start, end):
             # `case x in a\|b)` and `for f in x<CR>y`: one word to bash, two pieces in the
             # tree.
-            walker.note_untrusted("construct word the parser split where bash does not")
-        word = make_word(walker.span(start, end))
+            walker.note_untrusted(reasons.CONSTRUCT_WORD_SPLIT)
+        word = make_word(walker.written_span(start, end))
         if role == "test_regex":
             word = replace(word, literal=False)  # a regex matches more than its own text
         walker.layer.construct_words.append(ConstructWord(role=role, word=word))
 
 
-# What bash reads as an operator in `[[ … ]]`, by its text (bash 5.3's `test_unop`,
-# `test_binop` and `=~`). A word is one only where bash's grammar expects an operator:
-# `-foo` and `-nt` are operands in `[[ -nt ]]` and `[[ -foo -nt bar ]]` (#74).
-_TEST_UNARY = frozenset("-" + c for c in "abcdefghknoprstuvwxzGLNORS")
-_TEST_BINARY = frozenset(("-nt", "-ot", "-ef", "-eq", "-ne", "-lt", "-le", "-gt", "-ge",
-                          "==", "=", "!=", "=~"))
 # The tokens bash ends a word at in `[[ … ]]`; any other leaf is (a piece of) a word.
 _TEST_TOKENS = ("(", ")", "&&", "||", "<", ">")
 # The anonymous leaves the grammar gives that bash reads as words (`!`, the operators, and
@@ -550,7 +573,7 @@ def _test_operands(
         elif n.type == "comment":
             # `[[ a == # c` then a line break: bash finds no word after `==`. A comment
             # anywhere in a test is not proven, so the tree is untrusted.
-            walker.note_untrusted("[[ ]] comparison side the walker cannot split")
+            walker.note_untrusted(reasons.COMPARISON_SIDE_UNSPLIT)
         elif n.type not in ("[[", "]]"):
             leaves.append(n)
     leaves.sort(key=lambda n: n.start_byte)
@@ -561,7 +584,7 @@ def _test_operands(
     ):
         # `[[ -1 ]]#x`: bash reads `]]#x` as one word, so the test does not end there,
         # where the grammar ends it and takes `#x` for a comment (#82).
-        walker.note_untrusted("[[ ]] test with a ]] that does not end a word")
+        walker.note_untrusted(reasons.TEST_CLOSE_INSIDE_WORD)
     # bash's tokens: ("token", [node]) for an operator token, ("word", pieces) for a word.
     tokens: list[tuple[str, list[tree_sitter.Node]]] = []
     breaks: list[bool] = []  # whether a line break is before each token (and the `]]`)
@@ -573,7 +596,7 @@ def _test_operands(
         )
         gap = source[previous:at]
         if not re.fullmatch(rb"(?:[ \t\n]|\\\n)*", gap):
-            walker.note_untrusted("[[ ]] test the walker cannot split into words")
+            walker.note_untrusted(reasons.TEST_UNSPLIT)
         if n is None:
             breaks.append(b"\n" in gap.replace(b"\\\n", b""))
             break
@@ -581,14 +604,14 @@ def _test_operands(
         if not n.is_named and not is_token and n.type not in _TEST_WORD_LEAVES:
             # A token bash does not end a word at (the `|` the grammar reads in
             # `[[ x == a\|b ]]`): the grammar's reading is not bash's.
-            walker.note_untrusted("[[ ]] test the walker cannot split into words")
+            walker.note_untrusted(reasons.TEST_UNSPLIT)
         if (not gap and not is_token and tokens and tokens[-1][0] == "word"):
             tokens[-1][1].append(n)  # a piece of the word before (`"d"e`)
         else:
             if not is_token and source[n.start_byte : n.start_byte + 1] == b"#":
                 # A `#` that starts a word starts a comment in bash (`[[ a == #x ]]`,
                 # `=~ #c`), which the grammar may take for an operand (#82).
-                walker.note_untrusted("[[ ]] comparison side the walker cannot split")
+                walker.note_untrusted(reasons.COMPARISON_SIDE_UNSPLIT)
             tokens.append(("token" if is_token else "word", [n]))
             breaks.append(b"\n" in gap.replace(b"\\\n", b""))
         previous = n.end_byte
@@ -598,7 +621,7 @@ def _test_operands(
         if i >= len(tokens) or tokens[i][0] != "word":
             return None
         pieces = tokens[i][1]
-        return walker.span(pieces[0].start_byte, pieces[-1].end_byte)
+        return walker.read_span(pieces[0].start_byte, pieces[-1].end_byte)
 
     roles: dict[int, str] = {}  # word index -> role
     operators: set[int] = set()  # word indexes bash reads as an operator or a `!`
@@ -608,7 +631,7 @@ def _test_operands(
         """Token ``i`` must be a word on the same line as the operator before it."""
         if text(i) is None:
             if after in _PATTERN_OPERATORS + ("=~",):
-                walker.note_untrusted("[[ ]] comparison with no word on its right")
+                walker.note_untrusted(reasons.COMPARISON_NO_RIGHT_SIDE)
             raise _TestSyntax
         if breaks[i] and after not in _PATTERN_OPERATORS + ("=~",):
             raise _TestSyntax  # left to `_test_words_split` for a comparison's right side
@@ -617,7 +640,7 @@ def _test_operands(
     if any(text(i) == "]]" for i in range(len(tokens))):
         # bash ends the test at the first `]]` word, wherever it stands (`[[ ]] ]]` is an
         # empty test, an error); the grammar may read it as an operand (#82).
-        walker.note_untrusted("[[ ]] test with a ]] that does not end a word")
+        walker.note_untrusted(reasons.TEST_CLOSE_INSIDE_WORD)
 
     def kind(i: int) -> str | None:
         return tokens[i][1][0].type if i < len(tokens) and tokens[i][0] == "token" else None
@@ -657,8 +680,7 @@ def _test_operands(
                             # bash evaluates both sides as arithmetic (`[[ -foo -eq +X ]]`
                             # reads the variables `foo` and `X`), wherever the grammar
                             # hangs the operator.
-                            walker.note_untrusted(
-                                "arithmetic on a value the walker cannot prove is a number")
+                            walker.note_untrusted(reasons.UNPROVEN_ARITHMETIC)
                         if op in _PATTERN_OPERATORS + ("=~",):
                             sides.append((tokens[i + 1][1][-1].end_byte, tokens[i + 2][1][0]))
                         i, expect_term = i + 3, False
@@ -682,14 +704,14 @@ def _test_operands(
                 raise _TestSyntax
     except _TestSyntax:
         # The words past the error keep no proven role: each is published as an operand.
-        walker.note_untrusted("[[ ]] test bash does not parse as the walker reads it")
+        walker.note_untrusted(reasons.TEST_SYNTAX)
     found: list[tuple[tree_sitter.Node, str]] = []
     for index, (what, pieces) in enumerate(tokens):
         if what == "word" and index not in operators:
             role = roles.get(index, "test_operand")
             found.extend((piece, role) for piece in pieces)
     if not _test_words_split(walker, found, sides):
-        walker.note_untrusted("[[ ]] comparison side the walker cannot split")
+        walker.note_untrusted(reasons.COMPARISON_SIDE_UNSPLIT)
     return found
 
 
@@ -711,13 +733,10 @@ def _test_words_split(
     and that no word-level node holds an unquoted character that ends a word there."""
     source = walker.source
     operator_ends = {first.id: end for end, first in sides}
-    # Where the word each piece belongs to ends: pieces with no gap are one word (`"d"e`).
-    # One pass from the back, so a long test stays linear (Rule 5, #82).
-    word_ends = [0] * len(found)
-    for i in range(len(found) - 1, -1, -1):
-        n = found[i][0]
-        adjacent = i + 1 < len(found) and found[i + 1][0].start_byte == n.end_byte
-        word_ends[i] = word_ends[i + 1] if adjacent else n.end_byte
+    # Where the word each piece belongs to ends.
+    word_ends = [
+        word[-1].end_byte for word in _join_touching(n for n, _ in found) for _ in word
+    ]
     for i, (n, role) in enumerate(found):
         end = word_ends[i]
         if n.id in operator_ends:
@@ -821,8 +840,8 @@ def _for(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
     if variable is not None:
         if not _IDENTIFIER.fullmatch(variable.text):
             # bash refuses the loop (`for 1x in a`); the grammar takes any word characters.
-            walker.note_untrusted("assignment to a name that is not a bash identifier")
-        names = [walker.joined(variable)]
+            walker.note_untrusted(reasons.ASSIGNMENT_NAME)
+        names = [walker.read(variable)]
         if node.children and node.children[0].type == "select":
             names.append("REPLY")  # the line the user typed
         for name in names:
@@ -835,7 +854,7 @@ def _expansion(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) ->
     """`${…}`: the variable it assigns if it is `${name=word}` or `${name:=word}`."""
     written = _expansion_target(walker.source, node)
     if written == INDIRECT:
-        walker.note_untrusted("${!name:=word}, which assigns a variable the walker cannot name")
+        walker.note_untrusted(reasons.INDIRECT_ASSIGNMENT)
     elif written is not None:
         walker.layer.assignments.append(Assignment(name=written, value=None, role="default"))
     _children(walker, node, ctx, depth, bound)
@@ -905,7 +924,7 @@ def _heredoc_text(walker: Walker, body: tree_sitter.Node) -> str:
     start = _heredoc_start(body.parent, walker.source) if body.parent is not None else None
     if start is None or start > body.start_byte:
         start = body.start_byte
-    return walker.span(start, body.end_byte)
+    return walker.written_span(start, body.end_byte)
 
 
 def _pipeline(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
@@ -1013,402 +1032,368 @@ def _redirected(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -
     walker.visit(body, ctx, depth + 1, redirects + bound)
 
 
-def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
-    kind = {"command": "command", "declaration_command": "declaration"}.get(
-        node.type, "unset"
-    )
-    word_nodes: list = []  # name and argument children, named or not
-    prefix: list = []
-    redirect_nodes: list = list(bound)
-    others: list = []
-    unread: list = []  # walked, but not words (a zero-width MISSING command name)
-    keyword = None
+@dataclass
+class _Part:
+    """What walking one child of a simple command published."""
+
+    record: Assignment | None = None  # the child's own assignment
+    nested: list[Assignment] = field(default_factory=list)  # those of the commands in it
+    words: list[Word] = field(default_factory=list)  # the value first, then those in it
+
+
+def _walk_part(walker: Walker, child: tree_sitter.Node, ctx: Ctx, depth: int) -> _Part:
+    with walker.own_records() as (assignments, words):
+        result = walker.visit(child, ctx, depth + 1)
+    if isinstance(result, Assignment):  # `_assignment` publishes it before its value's
+        return _Part(result, assignments[1:], words)
+    return _Part(None, assignments, words)
+
+
+@dataclass
+class _Command:
+    """The children of a simple command, sorted, and what each step finds out."""
+
+    node: tree_sitter.Node
+    kind: str  # "command", "declaration" or "unset"
+    redirects: list[tree_sitter.Node]
+    words: list[tree_sitter.Node] = field(default_factory=list)  # name and arguments
+    prefix: list[tree_sitter.Node] = field(default_factory=list)
+    others: list[tree_sitter.Node] = field(default_factory=list)
+    # Walked, but not words (a zero-width MISSING command name, a piece of another word).
+    unread: list[tree_sitter.Node] = field(default_factory=list)
+    keyword: tree_sitter.Node | None = None
+    has_name: bool = False
+    # The pieces that belong to a prefix value or a here-string's word, by the owner's id.
+    tails: dict[int, list[tree_sitter.Node]] = field(default_factory=dict)
+    # Whether the tree's command name is one of those pieces, so not the command bash runs.
+    name_taken: bool = False
+    # Assignment words the grammar took for arguments, as (start, end) of the shell word.
+    late_prefix: list[tuple[int, int]] = field(default_factory=list)
+
+
+def _sort_children(node: tree_sitter.Node, bound: tuple) -> _Command:
+    kind = {"command": "command", "declaration_command": "declaration"}.get(node.type, "unset")
+    command = _Command(node, kind, redirects=list(bound))
     seen_name = False
-    has_name = False
-    # Every record this command adds to the walk's list, its own and its substitutions',
-    # sits from here on.
-    own_from = len(walker.layer.assignments)
     for i, child in enumerate(node.children):
         fname = node.field_name_for_child(i)
         if not child.is_named:
             if fname == "argument":
-                word_nodes.append(child)
-            elif keyword is None and kind != "command" and not seen_name:
-                keyword = child
+                command.words.append(child)
+            elif command.keyword is None and kind != "command" and not seen_name:
+                command.keyword = child
                 seen_name = True
             continue
         if child.type in REDIRECT_KINDS:
-            redirect_nodes.append(child)
+            command.redirects.append(child)
         elif fname == "name" and child.end_byte == child.start_byte:
             # `PATH=x >/dev/null` parses with a MISSING command name: bash runs no
             # command there, so this is no name.
-            unread.append(child)
+            command.unread.append(child)
             seen_name = True
         elif fname == "name":
-            word_nodes.append(child)
+            command.words.append(child)
             seen_name = True
-            has_name = True
+            command.has_name = True
         elif child.type == "variable_assignment" and kind == "command" and not seen_name:
-            prefix.append(child)
+            command.prefix.append(child)
         elif fname == "argument" or kind != "command":
-            word_nodes.append(child)
+            command.words.append(child)
         else:
-            others.append(child)
-    redirect_nodes.sort(key=lambda n: n.start_byte)
+            command.others.append(child)
+    command.redirects.sort(key=lambda n: n.start_byte)
+    return command
 
-    # The grammar ends some prefix values and here-string words early and makes the rest
-    # the command name or arguments (`A=(x)y B=1 printf ok`: `y` is the name;
-    # `cat <<<a<(echo b)`), where bash reads one word. Each piece joins the owner it
-    # touches; it is walked, but is no word. (Line continuations are removed before
-    # parsing, #118, so only pieces that touch join.)
-    tails: dict[int, list] = {}
-    # Assignment words the grammar took for arguments, as (start, end) of the shell word.
-    late_prefix: list[tuple[int, int]] = []
-    pieces_after = sorted(word_nodes + prefix, key=lambda n: n.start_byte)
+
+def _give_back_pieces(walker: Walker, command: _Command) -> None:
+    """The grammar ends some prefix values and here-string words early and makes the rest
+    the command name or arguments (`A=(x)y B=1 printf ok`: `y` is the name;
+    `cat <<<a<(echo b)`), where bash reads one word. Each piece joins the owner it
+    touches; it is walked, but is no word. (Line continuations are removed before
+    parsing, #118, so only pieces that touch join.)"""
+    pieces_after = sorted(command.words + command.prefix, key=lambda n: n.start_byte)
     starts = [n.start_byte for n in pieces_after]
-    owners = prefix + [r for r in redirect_nodes if r.type == "herestring_redirect"]
+    owners = command.prefix + [r for r in command.redirects if r.type == "herestring_redirect"]
     taken: set[int] = set()
     for owner in sorted(owners, key=lambda n: n.start_byte):
         if owner.id in taken:
             continue
         end, k = owner.end_byte, bisect.bisect_left(starts, owner.end_byte)
         chain = []
-        while k < len(pieces_after) and _touch(end, pieces_after[k].start_byte):
+        while k < len(pieces_after) and pieces_after[k].start_byte == end:
             chain.append(pieces_after[k])
             end = pieces_after[k].end_byte
             k += 1
         if chain:
-            tails[owner.id] = chain
+            command.tails[owner.id] = chain
             taken.update(n.id for n in chain)
-    named_taken = False
-    if taken:
-        name_node = node.child_by_field_name("name")
-        named_taken = name_node is not None and name_node.id in taken
-        word_nodes = [n for n in word_nodes if n.id not in taken]
-        prefix = [n for n in prefix if n.id not in taken]
-        unread.extend(n for owner in tails.values() for n in owner if n.is_named)
-        if named_taken:
-            # The tree's command name is not the command bash runs. The words below are
-            # recovered as well as they can be, but every check that reads the command
-            # from the tree looks at the wrong word, so nothing here is proven (#114, #159).
-            walker.note_untrusted("command name the parser took from the word before it")
-            # Assignment words before the next word are prefixes too (`A=x\<nl>y B=1 ls`);
-            # the first other word is the command. A shell word may be several nodes
-            # (`B=z\<nl>p`), so the touching nodes are grouped first, and a group is taken
-            # only once its whole text is an assignment bash reads (#113).
-            ordered = sorted(word_nodes, key=lambda n: n.start_byte)
-            k = 0
-            while k < len(ordered) and ordered[k].is_named:
-                j = k + 1
-                while j < len(ordered) and _touch(ordered[j - 1].end_byte, ordered[j].start_byte):
-                    j += 1
-                if not _is_late_prefix(walker, ordered[k].start_byte, ordered[j - 1].end_byte):
-                    break
-                late_prefix.append((ordered[k].start_byte, ordered[j - 1].end_byte))
-                unread.extend(ordered[k:j])
-                k = j
-            word_nodes = ordered[k:]
-            has_name = bool(word_nodes)
-        for r in redirect_nodes:
-            if r.id in tails:
-                walker.herestring_ends[r.id] = tails[r.id][-1].end_byte
+    if not taken:
+        return
+    name_node = command.node.child_by_field_name("name")
+    command.name_taken = name_node is not None and name_node.id in taken
+    command.words = [n for n in command.words if n.id not in taken]
+    command.prefix = [n for n in command.prefix if n.id not in taken]
+    command.unread.extend(n for chain in command.tails.values() for n in chain if n.is_named)
+    if command.name_taken:
+        _find_the_command(walker, command)
+    for r in command.redirects:
+        if r.id in command.tails:
+            walker.herestring_ends[r.id] = command.tails[r.id][-1].end_byte
 
-    # Descriptors the tree left as a separate word (`cat 0>&-`). Only a token that is a
-    # descriptor by the same test `_descriptor` uses is taken out of the words; any other
-    # word written against a redirect (`rm -rf />/dev/null`) stays an argument.
-    fd_tokens = set()
-    redirect_starts = {r.start_byte for r in redirect_nodes}
-    for w in word_nodes:
+
+def _find_the_command(walker: Walker, command: _Command) -> None:
+    """The tree's command name is not the command bash runs. The words below are
+    recovered as well as they can be, but every check that reads the command from the tree
+    looks at the wrong word, so nothing here is proven (#114, #159)."""
+    walker.note_untrusted(reasons.COMMAND_NAME_SPLIT)
+    # Assignment words before the next word are prefixes too (`A=x\<nl>y B=1 ls`); the first
+    # other word is the command. A shell word may be several nodes (`B=z\<nl>p`), so the
+    # touching nodes are grouped first, and a group is taken only once its whole text is an
+    # assignment bash reads (#113).
+    command.words.sort(key=lambda n: n.start_byte)
+    assigning = 0
+    for word in _join_touching(command.words):
+        if not (word[0].is_named and _is_late_prefix(walker, *_span(word))):
+            break
+        command.late_prefix.append(_span(word))
+        command.unread.extend(word)
+        assigning += len(word)
+    command.words = command.words[assigning:]
+    command.has_name = bool(command.words)
+
+
+def _take_descriptors(walker: Walker, command: _Command) -> None:
+    """Descriptors the tree left as a separate word (`cat 0>&-`). Only a token that is a
+    descriptor by the same test `_descriptor` uses is taken out of the words; any other
+    word written against a redirect (`rm -rf />/dev/null`) stays an argument."""
+    redirect_starts = {r.start_byte for r in command.redirects}
+    for w in command.words:
         if w.end_byte in redirect_starts:
             walker.note_descriptor_word(w.start_byte, w.end_byte)
-    for r in redirect_nodes:
+    tokens = set()
+    for r in command.redirects:
         if r.child_by_field_name("descriptor") is not None:
             continue
         if _operator(r) not in NO_DESCRIPTOR_OPERATORS:
             token = walker.adjacent_token(r.start_byte)
             if token is not None and _is_descriptor_token(token[1]):
-                fd_tokens.add((token[0], r.start_byte))
-    fd_words = [w for w in word_nodes if (w.start_byte, w.end_byte) in fd_tokens]
-    word_nodes = [w for w in word_nodes if (w.start_byte, w.end_byte) not in fd_tokens]
-    if any(w.type == "command_name" for w in fd_words) and word_nodes:
+                tokens.add((token[0], r.start_byte))
+    taken = [w for w in command.words if (w.start_byte, w.end_byte) in tokens]
+    command.words = [w for w in command.words if (w.start_byte, w.end_byte) not in tokens]
+    if any(w.type == "command_name" for w in taken) and command.words:
         # `0<<<w B=2 ls`: the grammar takes the descriptor for the command name, so an
         # assignment after it is filed as an argument, and the walk would report it as the
         # command bash runs (#160). The words are not re-sorted; the tree is not bash's.
-        first = min(word_nodes, key=lambda n: n.start_byte)
-        if _MAY_BE_ASSIGNMENT.match(_node_text(first)):
-            walker.note_untrusted("assignment after a descriptor the parser took for the command")
+        first = min(command.words, key=lambda n: n.start_byte)
+        if _MAY_BE_ASSIGNMENT.match(walker.read(first)):
+            walker.note_untrusted(reasons.ASSIGNMENT_AFTER_DESCRIPTOR)
+    command.unread.extend(w for w in taken if w.is_named)
 
-    # With no command word (`PATH=x >/dev/null`) the assignment is not a one-command
-    # prefix: bash keeps it in the shell, so it is standalone.
-    prefix_role = "prefix" if has_name or kind != "command" else "standalone"
-    assignments = []
-    # Where each prefix record sits in the walk's one list (`_assignment` appends it
-    # before walking its value), so it can be swapped in place below.
-    prefix_at: list[int] = []
-    for child in prefix:
-        prefix_at.append(len(walker.layer.assignments))
-        value_from = len(walker.layer.words)
-        record = walker.visit(child, replace(ctx, role=prefix_role), depth + 1)
+
+def _walk_prefix(walker: Walker, command: _Command, ctx: Ctx, depth: int) -> list[_Part]:
+    """The assignments before the command word, `ctx.role` theirs."""
+    parts = []
+    for child in command.prefix:
+        part = _walk_part(walker, child, ctx, depth)
         equals = [c for c in child.children if not c.is_named and c.type in ("=", "+=")]
-        if child.id in tails and isinstance(record, Assignment) and equals:
+        if child.id in command.tails and part.record is not None and equals:
             # The value runs on into the pieces after it (`A=x\<newline>y ls` sets A=xy).
-            value = make_word(walker.span(equals[0].end_byte, tails[child.id][-1].end_byte))
-            published = walker.layer.words
-            if value_from < len(published) and published[value_from] is record.value:
-                published[value_from] = value  # `_assignment` published the value first
-            joined = replace(record, value=value)
-            walker.layer.assignments[prefix_at[-1]] = joined
-            record = joined
-        assignments.append(record)
-    for start, end in late_prefix:
-        late, _ = _declared(walker.span(start, end))
-        if late is not None:
-            late = replace(late, role=prefix_role)
-            prefix_at.append(len(walker.layer.assignments))
-            walker.layer.assignments.append(late)
-            assignments.append(late)
-    role = "declaration" if kind == "declaration" else None
-    records_of: dict[int, Assignment] = {}  # a word node's own record, by the node's id
-    # The part of the walk's list each word node added: its own record first, then those
-    # of the commands nested in its value.
-    slice_of: dict[int, tuple[int, int]] = {}
-    value_at: dict[int, int] = {}  # where a word node's value word sits in the walk's words
-    words_from = len(walker.layer.assignments)
-    published_from = len(walker.layer.words)  # this command's part of the walk's words
-    for child in word_nodes:
-        if child.is_named:
-            before = len(walker.layer.assignments)
-            value_at[child.id] = len(walker.layer.words)
-            result = walker.visit(child, replace(ctx, role=role), depth + 1)
-            slice_of[child.id] = (before, len(walker.layer.assignments))
-            if isinstance(result, Assignment):
-                assignments.append(result)
-                records_of[child.id] = result
-    if kind == "declaration":
-        # An operand that is not one `variable_assignment` node is still read by bash
-        # as `name=value` after quote removal (`export 'SUDO_PROMPT=x'`). Pieces with no
-        # space between them are one bash word (`export S'UDO_PROMPT'=x`).
-        operands: list[list] = []
-        for child in sorted(word_nodes, key=lambda n: n.start_byte):
-            if operands and _touch(operands[-1][-1].end_byte, child.start_byte):
-                operands[-1].append(child)
-            else:
-                operands.append([child])
-        # A `variable_assignment` that is only part of the operand
-        # (`export FOO=x\<newline>y`, #55) recorded a value bash does not assign: the
-        # operand's one record takes the place of its pieces' own, at its first piece and
-        # before the records nested in them, as a node's own record is. Rebuilt in one
-        # pass over this command's part of the walk's list (Rule 5, #76): a later write
-        # to the same name stays later (`export FOO\<newline>=x FOO=z` leaves z).
-        layer = walker.layer.assignments
-        rebuilt: list[Assignment] = []
-        mine: list[Assignment] = []
-        # A piece's own record published its value first among the walk's words
-        # (`_assignment`); that fragment's value gives way to the operand's.
-        published = walker.layer.words
-        stale: dict[int, Word | None] = {}
-        for pieces in operands:
-            if keyword is not None and pieces[0].start_byte == keyword.end_byte:
-                # Joined to the keyword (`export""`): part of the command word, no operand.
-                for piece in pieces:
-                    if piece.id in slice_of:
-                        lo, hi = slice_of[piece.id]
-                        rebuilt.extend(layer[lo:hi])  # what its substitutions write
-                continue
-            whole = len(pieces) == 1 and pieces[0].type == "variable_assignment"
-            nested: list[Assignment] = []
-            for piece in pieces:
-                if piece.id in slice_of:
-                    lo, hi = slice_of[piece.id]
-                    nested.extend(a for a in layer[lo:hi] if a is not records_of.get(piece.id))
-            record = records_of.get(pieces[0].id) if whole else _rejoined_operand(
-                walker, pieces, records_of.get(pieces[0].id)
-            )
-            if record is not None:
-                rebuilt.append(record)
-                mine.append(record)
-            rebuilt.extend(nested)
-            if not whole:
-                for k, piece in enumerate(pieces):
-                    own = records_of.get(piece.id)
-                    at = value_at.get(piece.id)
-                    if own is None or own.value is None or at is None:
-                        continue
-                    if at < len(published) and published[at] is own.value:
-                        new = record.value if k == 0 and record is not None else None
-                        stale[at] = new
-        layer[words_from:] = rebuilt
-        assignments[:] = mine
-        if stale:
-            # Only this command's part, so a line of many stays linear (Rule 5, #76).
-            published[published_from:] = [
-                stale[k] if k in stale else w
-                for k, w in enumerate(published[published_from:], published_from)
-                if k not in stale or stale[k] is not None
-            ]
-    for child in others + unread + [w for w in fd_words if w.is_named]:
-        walker.visit(child, ctx, depth + 1)
-    # bash performs redirects left to right and expands each just before, so a
-    # substitution in one reads the stdin the earlier ones set (`: </x >"$(bash)"` runs
-    # /x).
-    records: list[Redirect] = []
-    redirect_stdin = ctx.stdin
-    for child in redirect_nodes:
-        before = walker.substitutions
-        redirect_ctx = replace(ctx, stdin=redirect_stdin, command_stdin=ctx.stdin)
-        visited = walker.visit(child, redirect_ctx, depth + 1)
-        redirect_stdin = _consumed(redirect_stdin, walker.substitutions != before)
-        for record in visited:
-            records.append(record)
-            redirect_stdin = _stdin_after(record, redirect_stdin)
-    # Words the grammar put after a redirect target are the command's (`cat <a b`).
-    recovered: list[tuple[int, int]] = []
-    for record in records:
-        recovered.extend(walker.operands.pop(id(record), ()))
-    if named_taken and not has_name:
-        # They are all the command has (`A=(x)y >/dev/null B=1 printf ok`): assignments
-        # first, then the command word (#114).
-        recovered.sort()
-        while recovered and _is_late_prefix(walker, *recovered[0]):
-            late, _ = _declared(walker.span(*recovered.pop(0)))
-            if late is not None:
-                late = replace(late, role=prefix_role)
-                prefix_at.append(len(walker.layer.assignments))
-                walker.layer.assignments.append(late)
-                assignments.append(late)
-        if recovered:
-            has_name = True
-            for i, at in enumerate(prefix_at):
-                assignments[i] = replace(assignments[i], role="prefix")
-                walker.layer.assignments[at] = assignments[i]
-    if kind == "declaration":
-        # They are declaration operands like any other (`declare >/dev/null 'x=1'`).
-        for start, end in recovered:
-            _declaration_operand(walker, walker.span(start, end), assignments)
+            value = make_word(walker.written_span(
+                equals[0].end_byte, command.tails[child.id][-1].end_byte
+            ))
+            _replace_value(part, value)
+            part.record = replace(part.record, value=value)
+        parts.append(part)
+    return parts + _late_prefix(walker, command.late_prefix, ctx.role)
 
-    # Words: tree-sitter splits some bash words in two (`$"x"`); join pieces with no
-    # space between them, as bash does.
-    words: list[Word] = []
-    groups: list[list[int]] = []
-    if keyword is not None:
-        # A continuation can run the keyword on into the next word (`export\<newline>foo`
-        # runs `exportfoo`, #55).
-        groups.append([keyword.start_byte, keyword.end_byte])
-    for child in sorted(word_nodes + others, key=lambda n: n.start_byte):
-        if groups and _touch(groups[-1][1], child.start_byte):
-            groups[-1][1] = child.end_byte
-        else:
-            groups.append([child.start_byte, child.end_byte])
+
+def _late_prefix(walker: Walker, spans: list[tuple[int, int]], role: str) -> list[_Part]:
+    declared = [_declared(walker.written_span(*span))[0] for span in spans]
+    return [_Part(replace(late, role=role)) for late in declared if late is not None]
+
+
+def _replace_value(part: _Part, value: Word | None) -> None:
+    """Publish ``value``, or nothing, for the value of the part's own record."""
+    own = part.record.value if part.record is not None else None
+    if own is not None and part.words and part.words[0] is own:
+        part.words[:1] = [] if value is None else [value]
+
+
+def _join_operands(
+    walker: Walker, command: _Command, parts: dict[int, _Part]
+) -> list[_Part]:
+    """The operands of a declaration. One that is not one `variable_assignment` node is
+    still read by bash as `name=value` after quote removal (`export 'SUDO_PROMPT=x'`).
+    Pieces with no space between them are one bash word (`export S'UDO_PROMPT'=x`).
+
+    A `variable_assignment` that is only part of the operand (`export FOO=x\\<newline>y`,
+    #55) recorded a value bash does not assign: the operand's one record takes the place of
+    its pieces' own, before the records nested in them, and its value that of theirs."""
+    operands = []
+    for pieces in _join_touching(sorted(command.words, key=lambda n: n.start_byte)):
+        walked = [parts[p.id] for p in pieces if p.id in parts]
+        if command.keyword is not None and pieces[0].start_byte == command.keyword.end_byte:
+            # Joined to the keyword (`export""`): part of the command word, no operand. What
+            # its substitutions write stays.
+            nested = [a for p in walked for a in ([p.record] if p.record else []) + p.nested]
+            operands.append(_Part(None, nested))
+            continue
+        nested = [a for p in walked for a in p.nested]
+        first = parts[pieces[0].id].record if pieces[0].id in parts else None
+        if len(pieces) == 1 and pieces[0].type == "variable_assignment":
+            operands.append(_Part(first, nested))
+            continue
+        if any(
+            text in _BASH_INTEGERS or not _DECLARED_NAME.fullmatch(text)
+            for text in map(walker.read, pieces[1:])
+        ):
+            walker.regrouped = True  # `declare A[1]=(x)y}`, `export A=$(x)\=`
+        record = _rejoined_operand(walker, pieces, first)
+        for piece in pieces:
+            if piece.id in parts:
+                joined = record.value if piece is pieces[0] and record is not None else None
+                _replace_value(parts[piece.id], joined)
+        operands.append(_Part(record, nested))
+    return operands
+
+
+def _group_words(
+    walker: Walker, command: _Command, recovered: list[tuple[int, int]]
+) -> tuple[list[Word], bool]:
+    """The command's words, and whether its keyword is part of another word. Tree-sitter
+    splits some bash words in two (`$"x"`); pieces with no space between them are joined, as
+    bash does."""
+    # A continuation can run the keyword on into the next word (`export\<newline>foo` runs
+    # `exportfoo`, #55).
+    keyword = command.keyword
+    pieces = [keyword] if keyword is not None else []
+    pieces += sorted(command.words + command.others, key=lambda n: n.start_byte)
+    groups = [_span(word) for word in _join_touching(pieces)]
     # With the keyword run on into another word the command is no declaration, unless what
     # follows adds nothing (`export""`) or may expand to nothing (`export$x`, #115).
     not_declaring = False
     if keyword is not None and groups[0][1] != keyword.end_byte:
-        joined_word = make_word(walker.span(*groups[0]))
+        joined_word = make_word(walker.written_span(*groups[0]))
         not_declaring = (
-            _reads_as_written(joined_word) and joined_word.text != _node_text(keyword)
+            _reads_as_written(joined_word) and joined_word.text != walker.read(keyword)
         )
-    groups.extend([start, end] for start, end in recovered)
-    groups.sort()
-    for start, end in groups:
-        words.append(make_word(walker.span(start, end)))
-    if kind == "command" and not has_name:
+    if recovered and command.kind == "command":
+        # `command >/dev/null let X`, `</x let X`: the command word is under the redirect.
+        before = [make_word(walker.written_span(*g)) for g in groups]
+        at = _skip_prefixes(before, _time_reserved(command.node))
+        if at is None or at >= len(before):
+            walker.regrouped = True
+    words = [make_word(walker.written_span(*g)) for g in sorted(groups + recovered)]
+    if command.kind == "command" and not command.has_name:
         words.insert(0, Word(text="", literal=False, source=""))
-    if kind == "command" and prefix and has_name and not any(map(_reads_as_written, words)):
+    return words, not_declaring
+
+
+def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
+    command = _sort_children(node, bound)
+    kind = command.kind
+    _give_back_pieces(walker, command)
+    _take_descriptors(walker, command)
+
+    # With no command word (`PATH=x >/dev/null`) the assignment is not a one-command
+    # prefix: bash keeps it in the shell, so it is standalone.
+    prefix_role = "prefix" if command.has_name or kind != "command" else "standalone"
+    prefix = _walk_prefix(walker, command, replace(ctx, role=prefix_role), depth)
+    operand_ctx = replace(ctx, role="declaration" if kind == "declaration" else None)
+    walked = {
+        c.id: _walk_part(walker, c, operand_ctx, depth) for c in command.words if c.is_named
+    }
+    operands = list(walked.values())
+    if kind == "declaration":
+        operands = _join_operands(walker, command, walked)
+    with walker.own_records() as (rest, rest_words):
+        for child in command.others + command.unread:
+            walker.visit(child, ctx, depth + 1)
+        records, stdin = _perform_redirects(
+            walker, command.redirects, replace(ctx, command_stdin=ctx.stdin), depth
+        )
+    # Words the grammar put after a redirect target are the command's (`cat <a b`).
+    recovered: list[tuple[int, int]] = []
+    for record in records:
+        recovered.extend(walker.operands.pop(id(record), ()))
+    late: list[_Part] = []  # what those words assign
+    if command.name_taken and not command.has_name:
+        # They are all the command has (`A=(x)y >/dev/null B=1 printf ok`): assignments
+        # first, then the command word (#114).
+        recovered.sort()
+        k = 0
+        while k < len(recovered) and _is_late_prefix(walker, *recovered[k]):
+            k += 1
+        late = _late_prefix(walker, recovered[:k], prefix_role)
+        recovered = recovered[k:]
+        if recovered:
+            command.has_name = True
+            _set_role(prefix + late, "prefix")
+    words, not_declaring = _group_words(walker, command, recovered)
+    if kind == "command" and command.prefix and command.has_name and not any(
+        map(_reads_as_written, words)
+    ):
         # Words that are all non-literal may expand to nothing (`PATH=x $(true)`, `"$@"`,
         # a glob under nullglob): bash then runs no command and keeps the assignment in
         # the shell. A literal word always gives a command name, so only then is a
         # one-command prefix proven; otherwise report the worst case, standalone. The
         # command a non-literal word may run is unknown anyway, so it may get any
         # environment.
-        # Only this command's prefix records are replaced, in both lists, so a line of
-        # many such commands stays linear (Rule 5, #76). The indices still hold: the only
-        # removal (`declare -p` below) drops records a nested command appended after them,
-        # from its own part of the list.
-        layer = walker.layer.assignments
-        for i, at in enumerate(prefix_at):
-            record = assignments[i]
-            if record is None:
-                continue
-            if layer[at] is not record:
-                raise ParseRefused("an assignment record moved in the walk's list")
-            assignments[i] = layer[at] = replace(record, role="standalone")
-    walker.layer.words.extend(words)
+        _set_role(prefix + late, "standalone")
+
     # `command export 'PATH=x'`, `"export" 'PATH=x'` and `builtin unset …` are the
     # builtins themselves, which the grammar parses as an ordinary command: look through
     # the prefixes and the quoting.
-    head = _builtin_head(words, _time_reserved(node)) if kind == "command" else None
-    if kind == "command" and _assigns_after_time(words, _time_reserved(node)):
-        walker.note_untrusted("assignment after time, which the walker does not record")
-    if kind == "command" and _skip_prefixes(words, _time_reserved(node)) == UNREADABLE:
-        walker.note_untrusted("command or builtin prefix with an option the walker cannot read")
-    declarer = 0 if kind == "declaration" and not not_declaring else head
-    display_only = declarer is not None and _displays_only(words, declarer)
-    if not_declaring:
-        # `export\<newline>foo A=1` runs `exportfoo`: the operands assign nothing.
-        dropped = {id(a) for a in assignments if a.role == "declaration"}
-        assignments[:] = [a for a in assignments if a.role != "declaration"]
-        layer = walker.layer.assignments
-        layer[own_from:] = [a for a in layer[own_from:] if id(a) not in dropped]
-    if head is not None and words[head].text in DECLARATION_BUILTINS and not display_only:
-        for word in words[head + 1 :]:
-            _declaration_operand(walker, word.source, assignments)
-    if display_only and kind == "declaration":
-        # `declare -p NAME=x` only displays; it assigns nothing.
-        # Only this command's part of the walk's list is read, so a line of many stays
-        # linear (Rule 5, #76). Each enclosing `declare -p` reads a nested one's records
-        # again: at most the depth limit times.
-        dropped = {id(a) for a in assignments if a.role == "declaration"}
-        assignments[:] = [a for a in assignments if a.role != "declaration"]
-        layer = walker.layer.assignments
-        layer[own_from:] = [a for a in layer[own_from:] if id(a) not in dropped]
-    if declarer is not None and words[declarer].text in NAMEREF_BUILTINS:
-        for word in words[declarer + 1 :]:
-            option = word.text.startswith("-")
-            if option and (not word.literal or "n" in word.text[1:]):
-                # A nameref can alias any variable, also one bash runs as code
-                # (`declare -n r=PS4; r='$(id)'; set -x; :`).
-                walker.note_untrusted("nameref, which may alias a variable bash runs as code")
-    hash_at = 0 if words and words[0].literal and words[0].text == "hash" else head
-    if hash_at is not None and words[hash_at].text == "hash":
-        for word in words[hash_at + 1 :]:
-            if not word.literal or (word.text.startswith("-") and "p" in word.text):
-                # `hash -p /x ls` makes a later `ls` run /x: command words stop meaning
-                # what they say.
-                walker.note_untrusted("hash -p, which changes what a command name runs")
-                break
-    alias_at = 0 if words and words[0].literal and words[0].text == "alias" else head
-    if alias_at is not None and words[alias_at].text == "alias":
-        if any(not w.literal or "=" in w.text for w in words[alias_at + 1 :]):
-            # An alias changes how bash reads the lines after it, which this tree does
-            # not show (`alias x='exec <payload'` then `x`).
-            walker.note_untrusted("alias definition, which changes how later lines are read")
-    if kind == "unset" or (head is not None and words[head].text == "unset"):
-        # bash evaluates an array subscript in an unset operand after quote removal, so a
-        # quoted operand runs what the tree never parsed (`unset 'a[$(id)0]'`).
-        for word in words[(head or 0) + 1 :]:
-            match = _SUBSCRIPTED.fullmatch(word.text)
-            if match and not _NUMBER_SUBSCRIPT.fullmatch(match.group(1)):
-                walker.note_untrusted("unset operand with a subscript bash evaluates")
+    time_reserved = _time_reserved(node)
+    head = _builtin_head(words, time_reserved) if kind == "command" else None
+    if kind == "declaration":
+        # They are declaration operands like any other (`declare >/dev/null 'x=1'`).
+        late += _declaration_operands(walker, [walker.written_span(*s) for s in recovered])
+        if not_declaring or _displays_only(words[0].text, words[1:]):
+            # `export\<newline>foo A=1` runs `exportfoo`, and `declare -p NAME=x` only
+            # displays: the operands assign nothing.
+            for part in operands + late:
+                part.record = None
+    elif head is not None and words[head].text in DECLARATION_BUILTINS and not _displays_only(
+        words[head].text, words[head + 1 :]
+    ):
+        late += _declaration_operands(walker, [w.source for w in words[head + 1 :]])
 
-    stdin = redirect_stdin
+    published = walker.layer.assignments
+    for part in prefix + operands:
+        published += _own(part) + part.nested
+    published += rest
+    for part in late:
+        published += _own(part)
+    for part in (*prefix, *walked.values()):
+        walker.layer.words += part.words
+    walker.layer.words += rest_words + words
     walker.add_invocation(
         node,
         Invocation(
             kind=kind,
             words=tuple(words),
-            assignments=tuple(a for a in assignments if a is not None),
+            assignments=tuple(a for part in prefix + operands + late for a in _own(part)),
             redirects=tuple(records),
             stdin=stdin,
             in_function=ctx.in_function,
-            time_reserved=_time_reserved(node),
+            time_reserved=time_reserved,
         ),
         ctx,
     )
 
 
+def _own(part: _Part) -> list[Assignment]:
+    return [] if part.record is None else [part.record]
+
+
+def _set_role(parts: list[_Part], role: str) -> None:
+    for part in parts:
+        if part.record is not None:
+            part.record = replace(part.record, role=role)
+
+
 _DECLARED = re.compile(r"(" + _NAME + r")(\[[^\]]*\])?\+?=(.*)", re.S)
-_NUMBER_SUBSCRIPT = re.compile(r"\[[0-9]+\]")
-_SUBSCRIPTED = re.compile(_NAME + r"(\[.*\])", re.S)
 
 
 def _declared(source: str) -> tuple[Assignment | None, bool]:
@@ -1432,57 +1417,42 @@ def _declared(source: str) -> tuple[Assignment | None, bool]:
     return Assignment(name="", value=None, role="declaration"), False
 
 
-def _displays_only(words: list[Word], declarer: int) -> bool:
-    """``declare``/``typeset``/``local`` with ``-p``, ``-f`` or ``-F`` display and assign
-    nothing. An option the walker cannot read may assign, so it does not count."""
-    if words[declarer].text not in NAMEREF_BUILTINS:
-        return False
-    for word in words[declarer + 1 :]:
-        if not _reads_as_written(word):  # `-p\<newline>x` is `-px` (#55)
-            return False
-        if word.text == "--" or not word.text.startswith(("-", "+")):
-            return False  # options end here (`declare PATH=/x -p` assigns)
-        # `-p`, `-f`, `-F` and `+p` display; `+f`/`+F` only turn an attribute off and
-        # still assign.
-        letters = "pfF" if word.text[0] == "-" else "p"
-        if any(c in word.text[1:] for c in letters):
-            return True
-    return False
-
-
 def _rejoined_operand(walker: Walker, pieces: list, first: Assignment | None):
     """The record of a declaration operand the grammar left in pieces (#55), or None."""
     equals = [
         c for c in pieces[0].children if not c.is_named and c.type in ("=", "+=")
     ] if pieces[0].type == "variable_assignment" else []
     if first is None or not equals:
-        operand, unsafe = _declared(walker.span(pieces[0].start_byte, pieces[-1].end_byte))
+        operand, unsafe = _declared(
+            walker.written_span(pieces[0].start_byte, pieces[-1].end_byte)
+        )
         if unsafe:
-            walker.note_untrusted("declaration operand with a subscript bash evaluates")
+            walker.note_untrusted(reasons.DECLARATION_SUBSCRIPT)
         return operand
     # The parsed name stands (`A["x[y]"]`, which `_DECLARED` cannot read); the value
     # runs on to the end of the operand (`=a\<newline>b`).
-    value = make_word(walker.span(equals[0].end_byte, pieces[-1].end_byte))
+    value = make_word(walker.written_span(equals[0].end_byte, pieces[-1].end_byte))
     name_node = pieces[0].child_by_field_name("name")
     index = (
         name_node.child_by_field_name("index")
         if name_node is not None and name_node.type == "subscript"
         else None
     )
-    if index is not None and not _NUMBER_SUBSCRIPT.fullmatch("[" + walker.text(index) + "]"):
+    if index is not None and not _NUMBER_SUBSCRIPT.fullmatch("[" + walker.read(index) + "]"):
         # As for any operand read from its text: bash evaluates the subscript of what it
         # reads as one word (`declare A[1+2]=(x)y`).
-        walker.note_untrusted("declaration operand with a subscript bash evaluates")
+        walker.note_untrusted(reasons.DECLARATION_SUBSCRIPT)
     return Assignment(name=first.name, value=value, role=first.role)
 
 
-def _declaration_operand(walker: Walker, source: str, assignments: list) -> None:
-    operand, unsafe = _declared(source)
-    if unsafe:
-        walker.note_untrusted("declaration operand with a subscript bash evaluates")
-    if operand is not None:
-        assignments.append(operand)
-        walker.layer.assignments.append(operand)
+def _declaration_operands(walker: Walker, sources: list[str]) -> list[_Part]:
+    parts = []
+    for source in sources:
+        operand, unsafe = _declared(source)
+        if unsafe:
+            walker.note_untrusted(reasons.DECLARATION_SUBSCRIPT)
+        parts.append(_Part(operand))
+    return parts
 
 
 def _assignment(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()):
@@ -1491,8 +1461,8 @@ def _assignment(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()):
     if name_node is not None and name_node.type == "subscript":
         inner = name_node.child_by_field_name("name")
         name_node = inner if inner is not None else name_node
-    name = walker.joined(name_node if name_node is not None else node)
-    value = make_word(walker.text(value_node)) if value_node is not None else None
+    name = walker.read(name_node if name_node is not None else node)
+    value = make_word(walker.written(value_node)) if value_node is not None else None
     record = Assignment(name=name, value=value, role=ctx.role or "standalone")
     walker.layer.assignments.append(record)
     if value is not None:
@@ -1506,7 +1476,7 @@ def _function(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> 
     body = node.child_by_field_name("body")
     start = name.start_byte if name is not None else node.start_byte
     end = body.start_byte if body is not None else node.end_byte
-    shown = re.sub(r"\s*\(\s*\)\s*$", "", walker.span(start, end).strip())
+    shown = re.sub(r"\s*\(\s*\)\s*$", "", walker.read_span(start, end).strip())
     walker.layer.functions.append(shown)
     shell = walker.new_shell(None, in_function=True)
     inner = replace(ctx, stdin=UNKNOWN, in_function=True, role=None, shell=shell)
@@ -1557,19 +1527,19 @@ def _target_taken_as_descriptor(walker: Walker, start: int) -> None:
     token, so they start at the same byte; a descriptor inside a substitution in a
     target (`>"$(echo 2>x)"`) does not."""
     if start in walker.target_starts:
-        walker.note_untrusted("redirect descriptor that is the target of the one before")
+        walker.note_untrusted(reasons.DESCRIPTOR_IS_TARGET)
 
 
 def _descriptor(walker: Walker, node) -> str | None:
     child = node.child_by_field_name("descriptor")
     if child is not None:
         # The number bash reads, from the parsed text: `1\<newline>2>x` is descriptor 12.
-        text = _node_text(child)
+        text = walker.read(child)
         _target_taken_as_descriptor(walker, child.start_byte)
         if not _is_descriptor_token(text):
             # `echo y 2147483648>&2`: bash reads a number past INT_MAX as a word, which the
             # grammar takes for a descriptor (#82).
-            walker.note_untrusted("redirect descriptor bash reads as a word")
+            walker.note_untrusted(reasons.DESCRIPTOR_IS_WORD)
         return text
     if _operator(node) in NO_DESCRIPTOR_OPERATORS:
         return None
@@ -1580,7 +1550,7 @@ def _descriptor(walker: Walker, node) -> str | None:
         # `\;0>&-`, `a\ 2>x`: an escaped metacharacter is no word boundary, so bash reads
         # the digits as the end of a word and the redirect on its default descriptor. The
         # grammar splits the word there, so the tree is untrusted (#84).
-        walker.note_untrusted("redirect descriptor after an escaped metacharacter")
+        walker.note_untrusted(reasons.DESCRIPTOR_AFTER_ESCAPE)
         return None
     _target_taken_as_descriptor(walker, token[0])
     return token[1]
@@ -1627,17 +1597,17 @@ def _redirect_operands(walker: Walker, spans, floor: int) -> list[tuple[int, int
     for a, b in spans:
         if not _metachar_or_edge(source, a - 1):
             # `</x<CR>0>y`: bash reads `/x<CR>0` as one word, the grammar two.
-            walker.note_untrusted("redirect operand the parser split where bash does not")
+            walker.note_untrusted(reasons.REDIRECT_OPERAND_SPLIT)
         if source[b : b + 1] in (b"<", b">") and _is_descriptor_token(
             _exact(source[a:b])
         ):
             if _skipped_word_before(source, a, floor):
-                walker.note_untrusted("redirect operand the parser split where bash does not")
+                walker.note_untrusted(reasons.REDIRECT_OPERAND_SPLIT)
             walker.note_descriptor_word(a, b)
             floor = b
             continue
         if not _metachar_or_edge(source, b):
-            walker.note_untrusted("redirect operand the parser split where bash does not")
+            walker.note_untrusted(reasons.REDIRECT_OPERAND_SPLIT)
         words.append((a, b))
         floor = b
     return words
@@ -1651,40 +1621,35 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
     # Destinations with no space between them are one bash word; the first such word is
     # the target and every later one is a word of the command (`cat <a b` reads `a` and
     # passes `b`). A close (`>&-`) has none.
-    spans: list[list[int]] = []
-    for t in targets:
-        if spans and _touch(spans[-1][1], t.start_byte):
-            spans[-1][1] = t.end_byte
-        else:
-            spans.append([t.start_byte, t.end_byte])
+    spans = [_span(word) for word in _join_touching(targets)]
     if operator in (">&-", "<&-"):
         # A close has no target, but the grammar hangs the next word under it, which bash
         # passes to the command (`0>&- y`) or reads as an assignment (`FOO=x 0>&- BAR=x`).
         # The walker does not place it: the tree is untrusted (#84).
         source = walker.source
         if any(not (source[a - 1 : a] in (b" ", b"\t") and source[b : b + 1] in (b"<", b">")
-                    and _is_descriptor_token(walker.span(a, b))
+                    and _is_descriptor_token(walker.read_span(a, b))
                     and not _skipped_word_before(source, a)) for a, b in spans):
             # (A descriptor of the next redirect, after a blank, is not such a word:
             # `3>&- 0</x`. Joined to the close, `3>&-0>&-`, bash reads it as the next
             # close's descriptor, which the walker does not see.)
-            walker.note_untrusted("word after a redirect close, which has no target")
+            walker.note_untrusted(reasons.WORD_AFTER_CLOSE)
         operands, spans = [], []
     else:
         operands = spans[1:]
-    target = make_word(walker.span(*spans[0])) if spans else None
+    target = make_word(walker.written_span(*spans[0])) if spans else None
     if spans:
         a, b = spans[0]
         if operator not in (">&-", "<&-"):  # a close has no target (`3>&- 0<x`)
             walker.target_starts.add(a)
         if not _metachar_or_edge(walker.source, b):
             # `</x<CR> y`: the carriage return is part of bash's filename (#82).
-            walker.note_untrusted("redirect target the parser ends where bash does not")
+            walker.note_untrusted(reasons.REDIRECT_TARGET_END)
         op = next((c for c in node.children if c.type == operator), None)
         if op is not None and _skipped_word_before(walker.source, a, op.end_byte):
             # `> <CR> /x`: the carriage return the grammar skips is bash's target, and
             # `/x` a word of the command (#84).
-            walker.note_untrusted("redirect target the parser starts where bash does not")
+            walker.note_untrusted(reasons.REDIRECT_TARGET_START)
     readable = not missing
     # Words after the target are the command's, expanded before any redirect, so their
     # substitutions read the command's stdin (`: </x >/dev/null "$(bash)"` reads the
@@ -1709,7 +1674,7 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
         readable=readable,
         output=_is_output(descriptor, operator, "file_redirect"),
         feed=None,
-        display=walker.span(_display_start(node, descriptor, op_start), display_end),
+        display=walker.written_span(_display_start(node, descriptor, op_start), display_end),
         heredoc_operator=walker.in_heredoc_run(op_start),
         start=walker.position(node.start_byte),
         relative=readable and _is_relative_target(operator, target),
@@ -1732,7 +1697,7 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
     nested: list[Redirect] = []
     nested_substitutions = False
     piped = False
-    arguments: list[list[int]] = []  # words of the command after the delimiter
+    argument_nodes: list[tree_sitter.Node] = []  # of the words of the command after the delimiter
     for i, child in enumerate(node.children):
         fname = node.field_name_for_child(i)
         if not child.is_named:
@@ -1761,10 +1726,7 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
             # Its words are the command's (`cat <<E x y` runs `cat x y`), as after a file
             # redirect's target; pieces with no space between them are one word (#74).
             if fname == "argument" and not piped:
-                if arguments and _touch(arguments[-1][1], child.start_byte):
-                    arguments[-1][1] = child.end_byte
-                else:
-                    arguments.append([child.start_byte, child.end_byte])
+                argument_nodes.append(child)
             # What follows the command (`&& b`) reads the shell's stdin, which the redirects
             # of the command before it do not change (`a <<<x <<E && b`).
             after = ctx.stdin if ctx.stdin.kind == "terminal" else UNKNOWN
@@ -1777,7 +1739,7 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
     # first non-blank character, so it would drop leading blank lines and indentation (#70).
     text = _heredoc_text(walker, body) if body is not None else ""
     if delimiter is not None and body is not None and operator == "<<":
-        delim = walker.text(delimiter)
+        delim = walker.read(delimiter)
         if delim[:1] in ("'", '"') and _QUOTED_DELIMITER.fullmatch(delim):
             feed = Stdin("literal", text)
         elif _PLAIN_DELIMITER.fullmatch(delim) and not any(c in text for c in "$`\\"):
@@ -1797,16 +1759,18 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
         readable=True,
         output=False,
         feed=feed,
-        display=walker.span(_display_start(node, descriptor, op_node.start_byte), op_node.end_byte)
-        + (walker.text(delimiter) if delimiter else ""),
+        display=walker.written_span(
+            _display_start(node, descriptor, op_node.start_byte), op_node.end_byte
+        )
+        + (walker.written(delimiter) if delimiter else ""),
         heredoc_operator=True,
         start=walker.position(node.start_byte),
     )
-    if arguments:
-        if not all(_metachar_or_edge(walker.source, a - 1) and _metachar_or_edge(walker.source, b)
-                   for a, b in arguments):
+    if argument_nodes:
+        arguments = [_span(word) for word in _join_touching(argument_nodes)]
+        if not all(_is_whole_word(walker.source, a, b) for a, b in arguments):
             # `<<E a<CR>b`: one word to bash, two pieces in the tree.
-            walker.note_untrusted("here-doc argument the parser split where bash does not")
+            walker.note_untrusted(reasons.HEREDOC_ARGUMENT_SPLIT)
         walker.operands[id(record)] = _redirect_operands(
             walker, arguments, delimiter.end_byte if delimiter else node.start_byte)
     walker.layer.redirects.append(record)
@@ -1820,7 +1784,7 @@ def _herestring_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Red
     word = None
     end = walker.herestring_ends.pop(node.id, node.end_byte)
     if pieces:
-        word = make_word(walker.span(pieces[0].start_byte, max(end, pieces[-1].end_byte)))
+        word = make_word(walker.written_span(pieces[0].start_byte, max(end, pieces[-1].end_byte)))
     # bash appends a newline to a here-string's word.
     feed = Stdin("literal", word.text + "\n") if word is not None and word.literal else UNKNOWN
     if word is not None:
@@ -1833,7 +1797,7 @@ def _herestring_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Red
         readable=word is not None,
         output=False,
         feed=feed,
-        display=walker.span(
+        display=walker.written_span(
             _display_start(node, descriptor, node.start_byte), max(end, node.end_byte)
         ),
         heredoc_operator=False,
@@ -1929,10 +1893,10 @@ def _is_late_prefix(walker: Walker, start: int, end: int) -> bool:
     name, is an assignment bash reads before the command. One whose name is no bash
     identifier (`Aé=1`) is the command in the C locale, but a single-byte locale may make
     the name a word (§14, #57), so it makes the tree untrusted."""
-    # Only continuations can lie inside the word: bash removes them first.
-    text = walker.span(start, end).replace("\\\n", "")
+    # A line walked as written (`_normalized`) still has its continuations here.
+    text = walker.read_span(start, end).replace("\\\n", "")
     if _PREFIX_ASSIGNMENT.match(text):
         return True
     if _ASSIGNMENT_WORD.match(text):
-        walker.note_untrusted("assignment to a name that is not a bash identifier")
+        walker.note_untrusted(reasons.ASSIGNMENT_NAME)
     return False

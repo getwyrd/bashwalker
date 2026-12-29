@@ -4,17 +4,32 @@
 # releases get a week to show problems. Security updates ignore the cooldown.
 version: 2
 updates:
+  # The grammar pins are in both files and must be equal (.github/ci/test_requirements.py),
+  # so the group bumps each of them in one PR for both directories.
   - package-ecosystem: pip
-    directory: "/"
+    directories: ["/", "/.github/ci"]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      grammar:
+        patterns: ["tree-sitter", "tree-sitter-bash"]
+        group-by: dependency-name
+    commit-message:
+      prefix: "deps"
+  - package-ecosystem: pip
+    directory: "/.github/release"
     schedule:
       interval: weekly
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
     commit-message:
-      prefix: "deps"
+      prefix: "ci"
   - package-ecosystem: pip
-    directory: "/.github/release"
+    directory: "/.github/triage"
     schedule:
       interval: weekly
     cooldown:

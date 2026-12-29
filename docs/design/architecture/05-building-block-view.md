@@ -17,6 +17,8 @@ into modules, each of which imports only from the ones above it in this table
 
 | Module | Contents |
 |---|---|
+| `reasons` | Why a tree is untrusted: one constant for each text in `Walk.untrusted` |
+| `bash_data` | What the walker knows about bash itself, as data: builtins, options, variables, operators, limits. The file to check when a bash release is added |
 | `facts` | The fact types, `Limits`, `ParseRefused` |
 | `words` | `lex_word()`, `word_parts()` and the other scanners that read a word's text; no tree-sitter import |
 | `grammar` | The pinned grammar, `parse_source()`, the node kinds, helpers that read a node |
@@ -61,12 +63,12 @@ graph TB
 |---|---|---|
 | `walk()` | Refuses oversized input before parsing; runs the rules in order; applies the checks that need the whole walk (a variable bash runs as code, assigned text holding a substitution, no stdin fact from an untrusted tree) | Yes |
 | `parse_source()` | The one entry point to the pinned grammar | Yes |
-| `untrusted_features()` | Rule 1, the parse-level part: `ERROR` and `MISSING` nodes and forms the grammar reads differently from bash (§14.5). Checks that need the walk (operands, arithmetic, variables bash runs as code) are added by the walker and `walk()`, so its empty result is not a trust verdict (§3.2, §8.1) | Yes |
+| `untrusted_features()` | Rule 1, the parse-level part: `ERROR` and `MISSING` nodes and forms the grammar reads differently from bash (§14.5). Checks that need the walk (operands, arithmetic, `coproc`, variables bash runs as code) are added by the walker and `walk()`, so its empty result is not a trust verdict (§3.2, §8.1) | Yes |
 | `Walker`, `HANDLERS`, `_check_walk()` | Rule 2: visits every named node once; builds one `Invocation` per simple command, and one `ConstructWord` per word of a `for` list, `case`, `[[ … ]]`, array assignment or here-doc body (#58); refuses when a node or command is missed or a budget runs out | Yes |
 | `lex_word()`, `make_word()` | Rule 3: quote removal as bash does it; a word is literal only with no expansion, glob, brace, tilde or decoding | Yes |
 | `word_parts()` | Rule 3: splits a word as written into its literal fragments and unresolved parts, in order, for `Word.parts` (§8.3) | Yes |
 | `Stdin` and the stdin logic in `Walker` | Rule 3: stdin is `terminal`, `pipe` or `literal` only for the listed forms, else `unknown` | Yes |
-| `_unproven_arithmetic()` | Rule 1 for arithmetic: untrusted unless every arithmetic context holds literal numbers (#12) | Yes |
+| `_unproven_arithmetic()` | Rule 1 for arithmetic: untrusted unless every arithmetic context holds literal numbers (#12). What a command's words mean (`let`, `test`, `read x`) is judged on the walker's `Invocation`s, the rest on the tree (#190) | Yes |
 | `command_head()`, `may_rewire_stdin()` | The command that runs after `command`, `builtin` and `time` prefixes; whether a command can change the shell's own stdin | Yes |
 | Fact types | `Invocation`, `Word`, `WordPart`, `ConstructWord`, `Assignment`, `Redirect`, `Stdin` and `Limits` are frozen dataclasses; `Walk` is a plain dataclass whose lists the walk fills. No behaviour | No, but their meaning is the API |
 

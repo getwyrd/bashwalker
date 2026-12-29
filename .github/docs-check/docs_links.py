@@ -315,9 +315,9 @@ def repo_paths(dest: str, source: str | None, depth: int) -> list[str] | None:
     """The repo-relative paths a link to the repository on GitHub may name, or None.
 
     The ref may hold slashes (`release/0.1`), so every split of what follows `/blob/` or
-    `/tree/` into a ref and a path is a candidate, unless the ref is not a valid git ref
-    (`git check-ref-format`). Only paths of at most `depth` segments, the deepest tracked
-    one, can match, so the work stays linear."""
+    `/tree/` into a ref and a path is a candidate, unless the ref cannot name a branch or a
+    tag (`git check-ref-format refs/heads/<ref>`, which accepts `@`). Only paths of at most
+    `depth` segments, the deepest tracked one, can match, so the work stays linear."""
     if source is None:
         return None
     m = re.match(re.escape(source) + r"/(?:blob|tree)/([^#?]*)", dest)
@@ -333,7 +333,7 @@ def repo_paths(dest: str, source: str | None, depth: int) -> list[str] | None:
     return [
         "/".join(parts[i:]) or "."
         for i in range(max(1, len(parts) - depth), min(limit + 1, len(parts)))
-        if not parts[i - 1].endswith(".") and parts[:i] != ["@"]  # the ref's own rules
+        if not parts[i - 1].endswith(".")  # the ref's own rule
     ]
 
 

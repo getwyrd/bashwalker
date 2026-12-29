@@ -248,7 +248,7 @@ class PypiReadme(DocsLinks):
         # `git check-ref-format` in the moved directory or at the ref's end.
         for prefix in ["main/generated.lock", "main/.hidden", "main/a..b", "main/a@{b",
                        "main/trailing.", "main/a~1", "main/a^b", "main/a:b", "main/a*b",
-                       "main/a[b", "main/a\\b", "main/a\x01b", "main//x", "@"]:
+                       "main/a[b", "main/a\\b", "main/a\x01b", "main//x"]:
             with self.subTest(prefix=prefix):
                 missing = f"{REPO}/blob/{prefix}/README.md"
                 result = self.readme(f"See [m]({missing}).\n")
@@ -256,8 +256,9 @@ class PypiReadme(DocsLinks):
                 self.assertIn("README.md:1: broken link:", result.stdout)
         # A component inside the ref may end with `.`; only the whole ref may not.
         # A Markdown escape is undone first: the ref is `release+1`, which is valid.
+        # `@` alone is refused as a full ref name, but `refs/heads/@` is valid (#92).
         for ok in [f"{REPO}/blob/release./0.1/README.md", f"{REPO}/blob/release\\+1/README.md",
-                   f"{REPO}/blob/main/rel\\+1/README.md"]:
+                   f"{REPO}/blob/main/rel\\+1/README.md", f"{REPO}/blob/@/README.md"]:
             with self.subTest(ok=ok):
                 result = self.readme(f"See [g]({ok}).\n")
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

@@ -3485,8 +3485,10 @@ def test_every_reason_has_a_line_that_gives_it():
 
 
 def _threat_model_section(heading):
-    path = Path(__file__).parents[1] / "docs/design/architecture/14-threat-model.md"
-    text = path.read_text(encoding="utf-8")
+    docs = Path(__file__).parents[1] / "docs"
+    if not docs.is_dir():
+        pytest.skip("the release runs these tests outside the repository")
+    text = (docs / "design/architecture/14-threat-model.md").read_text(encoding="utf-8")
     return text[text.index(f"\n## {heading}") :].split("\n## ", 2)[1]
 
 

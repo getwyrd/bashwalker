@@ -56,7 +56,9 @@ first tree keeps (single quotes, a comment, a here-doc), or where no tree shows 
 keeps (a `=~` regex, a backtick substitution, a line `_kept_quotes` flags), makes the
 walker walk the line as written instead; in the second case it adds the reason
 "backslash-newline the walker could not remove". Every line with a continuation stays
-untrusted.
+untrusted. A line walked as written also gets the arithmetic reason, since a continuation may
+split a name the arithmetic checks look for; in a joined line those checks read the joined
+text and decide as in any other line (#241).
 
 ## 6.2 Other important paths
 

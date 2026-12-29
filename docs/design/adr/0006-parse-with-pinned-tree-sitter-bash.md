@@ -32,10 +32,9 @@ The options:
 ## Decision
 
 We will parse with tree-sitter-bash through the tree-sitter Python binding, and pin both
-exactly (`tree-sitter==0.26.0`, `tree-sitter-bash==0.25.1` at the time of writing). Every
-form the grammar may read differently from bash makes the tree untrusted (Rule 1), and the
-differential test compares the walker with bash and shfmt to find forms that aren't listed
-yet. A pin moves only in a reviewed pull request that passes the differential test on every
+exactly; `pyproject.toml` holds the versions. Every form the grammar may read differently
+from bash makes the tree untrusted (Rule 1), and the differential test compares the walker
+with bash and shfmt to find forms that aren't listed yet. A pin moves only in a reviewed pull request that passes the differential test on every
 supported bash version.
 
 We reject running bash or shfmt at run time. Both stay oracles in the tests.

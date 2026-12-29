@@ -64,12 +64,42 @@ def parse_source(source: bytes, max_seconds: float = MAX_PARSE_SECONDS) -> tree_
     return tree_sitter.Parser(LANGUAGE).parse(source)
 
 
-def _iter_nodes(root: tree_sitter.Node) -> Iterator[tree_sitter.Node]:
+# How many nodes the passes of one ``walk()`` may visit per byte of the line. An ordinary
+# line needs up to 28; tests and arithmetic nested in each other need over 200, since a
+# check of each one reads all that is inside it.
+_SCANS_PER_BYTE = 64
+
+
+class _Scan:
+    """Counts the nodes the passes over a tree visit outside the walk, for one ``walk()``
+    of ``size`` bytes, and refuses the line when they are not linear in it (Rule 5, #191).
+    Every such pass spends here; ``Walk.work`` counts the walk's own nodes."""
+
+    def __init__(self, size: float) -> None:
+        self.left = _SCANS_PER_BYTE * (size + 1)
+
+    def spend(self) -> None:
+        self.left -= 1
+        if self.left < 0:
+            raise ParseRefused("scan budget exceeded")
+
+
+def _iter_nodes(root: tree_sitter.Node, scan: _Scan) -> Iterator[tree_sitter.Node]:
     stack = [root]
     while stack:
         node = stack.pop()
+        scan.spend()
         yield node
         stack.extend(reversed(node.children))
+
+
+def _ancestors(node: tree_sitter.Node, scan: _Scan) -> Iterator[tree_sitter.Node]:
+    """The nodes above ``node``, nearest first."""
+    above = node.parent
+    while above is not None:
+        scan.spend()
+        yield above
+        above = above.parent
 
 
 def _exact(raw: bytes) -> str:

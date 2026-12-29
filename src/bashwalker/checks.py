@@ -32,7 +32,7 @@ from bashwalker.bash_data import (
     _WRITES_NO_OPERAND,
 )
 from bashwalker.facts import TERMINAL, UNKNOWN, Invocation, Redirect, Stdin, Walk, Word
-from bashwalker.grammar import INPUT_OPERATORS, LOW_FD, REDIRECT_KINDS
+from bashwalker.grammar import INPUT_OPERATORS, LOW_FD, REDIRECT_KINDS, _ancestors, _Scan
 from bashwalker.words import _NAME, _WIDE_NAME, _reads_as_written
 
 
@@ -462,15 +462,10 @@ _LOOPS = ("while_statement", "for_statement", "c_style_for_statement")
 _RERUNS = (*_LOOPS, "function_definition")
 
 
-def _may_rerun(node) -> bool:
+def _may_rerun(node, scan: _Scan) -> bool:
     """Whether a loop or function body holds ``node``, so it may run again after commands
     written later."""
-    parent = node.parent
-    while parent is not None:
-        if parent.type in _RERUNS:
-            return True
-        parent = parent.parent
-    return False
+    return any(above.type in _RERUNS for above in _ancestors(node, scan))
 
 
 def _unseen_code_runs_first(

@@ -142,7 +142,8 @@ PR number from the payload and posts a fixed comment. A change that adds an
   limit on its CPU time, since some short lines take the parser exponential time, and can
   overrun it by the one parser step it is in (#226); the walk has a
   node budget and a depth limit, which is checked before any scan of the tree, since the
-  node budget does not count the scans (#173). Updates to the walk's assignment list, which the node
+  node budget does not count the scans (#173); the scans have a count of their own, 64
+  nodes per byte of the line (#191). Updates to the walk's assignment list, which the node
   budget does not count, never reread the records earlier commands put there (a prefix
   made `standalone`, a `declare -p` dropping its records). Nested `declare -p` commands
   each reread their own substitutions' records, so that work is bounded by the records
@@ -180,8 +181,11 @@ request (draft proposal 0001). Releases older than 5.0 are not supported.
 
 - Misreads that are already filed are listed in architecture §14.9, both those in the latest
   release and any still open on `main`.
-- Per architecture §3.2, the facts hold for a line run on its own in a new shell the caller starts for it, `env -i VAR=… bash --norc --noprofile -c "$line"`: a bash built without `--enable-strict-posix-default`, no other option flags, not started as `sh`, with messages in the C locale (`LC_ALL` unset or `C`, and `LC_MESSAGES=C`) so `$"…"` is not translated, and none of the caller's variables one bash runs as code or reads as options (`PS0`–`PS4`, `PROMPT_COMMAND`, `BASH_ENV`, `ENV`, `MAILPATH`, `FCEDIT`, `EDITOR`, `BASHOPTS`, `SHELLOPTS`, `POSIXLY_CORRECT`, `BASH_COMPAT`, `histchars`, `BASH_XTRACEFD`) or an exported function (`BASH_FUNC_…`). Such a shell has history expansion, POSIX mode, `keyword` and alias expansion off, `interactive_comments` on, every other option at bash's default, and no function, alias or trap. A shell that has already run another line carries that line's state into the next (functions, aliases, options, traps, `exec` redirections, variables, the working directory), which the next walk does not see; for such a shell, or an interactive one with startup files, the facts do not hold. `terminal` stdin means the stdin the caller gave that bash. A report
-  that needs one of these settings changed, or that only says `terminal` may be a pipe, is a
+- The facts hold for a line run on its own in a new, non-interactive bash with no startup
+  files and a clean environment, and `terminal` stdin means the stdin the caller gave that
+  bash. The exact preconditions (build, flags, locale, excluded variables) are listed in
+  [architecture §3.2](../docs/design/architecture/03-context-and-scope.md#preconditions-for-the-facts).
+  A report that needs one of these settings changed, or that only says `terminal` may be a pipe, is a
   precondition the caller guarantees, not a broken fact. A line that changes one of these
   settings itself makes the tree untrusted from 0.1.2 (ADR-0010, GHSA-hc72-48v8-pvg7); a way
   past that rule within the line is in scope.

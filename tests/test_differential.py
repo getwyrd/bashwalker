@@ -597,6 +597,29 @@ def test_a_trailing_line_continuation_is_removed_by_bash_c():
     assert [w.text for w in walked.invocations[0].words] == ["printf", "<%s>", "ok"]
 
 
+@pytest.mark.parametrize("text", [
+    "printf x >o\\\nut",
+    "printf x >\\\nout",
+    "printf x 1\\\n>out",
+    "printf x >\"o\\\nut\"",
+    "printf x >'o'\\\nut",
+    "cat </dev/nu\\\nll >o\\\nut",
+])
+def test_a_redirect_target_across_a_line_continuation_is_bash_s(text, tmp_path):
+    """#171: the reprint above gives a command's words, not its redirects. bash creates the
+    file the walker names."""
+    subprocess.run(
+        ["bash", "--norc", "--noprofile", "-c", text], cwd=tmp_path, check=True,
+        env={"PATH": os.environ["PATH"]}, stdin=subprocess.DEVNULL, timeout=10,
+    )
+    walked = bashwalker.walk(text)
+    assert UNREMOVED_REASON not in walked.untrusted
+    targets = {r.operator: r.target.text for r in walked.redirects}
+    assert [targets.pop(">")] == [f.name for f in tmp_path.iterdir()] == ["out"]
+    # bash fails on an input it cannot open, so the one it opened is `/dev/null`.
+    assert targets == ({"<": "/dev/null"} if "<" in text else {})
+
+
 UNREMOVED_REASON = "backslash-newline the walker could not remove"
 
 

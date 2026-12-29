@@ -9,6 +9,56 @@ from bashwalker.bash_data import _BRACE_SUBSTITUTION_STARTS, _MAX_DESCRIPTOR
 from bashwalker.facts import Word, WordPart
 
 
+def _ansi_end(s: str, j: int) -> int | None:
+    """The index of the ``'`` that closes a ``$'…'`` whose text starts at ``j``, which a
+    ``\\'`` does not; None when it is not closed."""
+    n = len(s)
+    while j < n:
+        if s[j] == "'":
+            return j
+        j += 2 if s[j] == "\\" else 1
+    return None
+
+
+def _piece_at(s: str, i: int, in_double: bool = False) -> tuple[str, int, str]:
+    """Read the piece of a word at ``s[i]``: its kind, the index after it and its text.
+
+    The one place that knows bash's quoting (#193). Every scanner reads its pieces here
+    and keeps its own rules for what they mean and for when to give up. The kinds:
+    - ``escape``: a ``\\`` and the character it quotes, which is the text (the ``\\``
+      itself at the end of the source). In double quotes only ``$``, a backtick, ``"``
+      and ``\\`` can be quoted; before anything else the ``\\`` is ``plain``;
+    - ``continuation``: a ``\\`` and a newline;
+    - ``single`` and ``ansi-c``: a whole ``'…'`` or ``$'…'``, the text as written in it;
+    - ``unclosed``: either of them with no closing quote, up to the end of the source;
+    - ``double``: one ``"``. The caller keeps track of whether it opens or closes, and
+      passes ``in_double``;
+    - ``plain``: any other character, by itself. A ``$`` or a backtick is one too: where
+      an expansion ends is for ``_expansion_end``."""
+    c = s[i]
+    if c == "\\":
+        after = s[i + 1 : i + 2]
+        if after == "\n":
+            return "continuation", i + 2, ""
+        if not in_double:
+            return "escape", i + 1 + len(after), after or c
+        if after and after in '$`"\\':
+            return "escape", i + 2, after
+    elif c == '"':
+        return "double", i + 1, ""
+    elif not in_double and c == "'":
+        end = s.find("'", i + 1)
+        if end < 0:
+            return "unclosed", len(s), s[i + 1 :]
+        return "single", end + 1, s[i + 1 : end]
+    elif not in_double and c == "$" and s[i + 1 : i + 2] == "'":
+        close = _ansi_end(s, i + 2)
+        if close is None:
+            return "unclosed", len(s), s[i + 2 :]
+        return "ansi-c", close + 1, s[i + 2 : close]
+    return "plain", i + 1, c
+
+
 def lex_word(source: str) -> tuple[str, frozenset[str]]:
     """Quote-remove ``source`` as bash would and say what bash would expand in it.
 
@@ -19,98 +69,73 @@ def lex_word(source: str) -> tuple[str, frozenset[str]]:
     out: list[str] = []
     causes: set[str] = set()
     i, n = 0, len(source)
+    in_double = False
     while i < n:
-        c = source[i]
-        if c == "\\":
-            if i + 1 < n:
-                if source[i + 1] == "\n":
-                    causes.add("line continuation")
-                else:
-                    out.append(source[i + 1])
-                i += 2
-            else:
-                out.append(c)
-                i += 1
-            continue
-        if c == "'":
-            end = source.find("'", i + 1)
-            if end < 0:
-                causes.add("unclosed quote")
-                out.append(source[i + 1 :])
-                break
-            out.append(source[i + 1 : end])
-            i = end + 1
-            continue
-        if c == '"':
-            i += 1
-            closed = False
-            while i < n:
-                d = source[i]
-                if d == '"':
-                    closed = True
-                    i += 1
-                    break
-                if d == "\\" and i + 1 < n and source[i + 1] in '$`"\\\n':
-                    if source[i + 1] == "\n":
-                        causes.add("line continuation")
-                    else:
-                        out.append(source[i + 1])
-                    i += 2
-                    continue
-                if d in "$`":
-                    causes.add("expansion")
-                out.append(d)
-                i += 1
-            if not closed:
-                causes.add("unclosed quote")
-            continue
-        # bash removes a line continuation before it reads the quote after a `$`
-        # (`$\<newline>'\x41'` is `$'\x41'`, #55).
-        k = i + 1
-        while c == "$" and source[k : k + 2] == "\\\n":
-            k += 2
-        if k > i + 1 and source[k : k + 1] in ("'", '"'):
+        start = i
+        kind, i, text = _piece_at(source, start, in_double)
+        if kind == "plain" and text == "$" and not in_double:
+            # bash removes a line continuation before it reads the quote after a `$`
+            # (`$\<newline>'\x41'` is `$'\x41'`, #55).
+            k = i
+            while source[k : k + 2] == "\\\n":
+                k += 2
+            quote = source[k : k + 1]
+            if k > i and quote in ("'", '"'):
+                causes.add("line continuation")
+            if quote == '"':
+                # `$"…"`: a translated string, which in the C locale is the double-quoted
+                # text. The translation is not known, so the word is not literal.
+                causes.add("locale translation")
+                i = k
+                continue
+            if quote == "'":
+                close = _ansi_end(source, k + 1)
+                kind = "unclosed" if close is None else "ansi-c"
+                text = source[k + 1 : close]
+                i = n if close is None else close + 1
+        if kind == "continuation":
             causes.add("line continuation")
-        if c == "$" and source[k : k + 1] == '"':
-            # `$"…"`: a translated string, which in the C locale is the double-quoted text.
-            # The translation is not known, so the word is not literal.
-            causes.add("locale translation")
-            i = k
-            continue
-        if c == "$" and source[k : k + 1] == "'":
-            # `$'…'`: the text is what bash decodes (`$'PS\064'` is `PS4`). bash expands
-            # it, so the word is not literal, but every check reads the decoded text.
-            i = k - 1
-            j = i + 2
-            while j < n and source[j] != "'":
-                j += 2 if source[j] == "\\" else 1
-            if j >= n:
-                causes.add("unclosed quote")
-                out.append(source[i + 2 :])
-                break
+        elif kind == "double":
+            in_double = not in_double
+        elif kind == "unclosed":
+            causes.add("unclosed quote")
+            out.append(text)
+        elif kind == "ansi-c":
+            # The text is what bash decodes (`$'PS\064'` is `PS4`). bash expands it, so the
+            # word is not literal, but every check reads the decoded text.
             causes.add("expansion")
-            out.append(_ansi_c(source[i + 2 : j]))
-            i = j + 1
-            continue
-        if c in "$`":
-            causes.add("expansion")
-        elif c in "*?[":
-            causes.add("glob")
-        elif c in "{}":
-            causes.add("brace")
-        elif c in "()":
-            causes.add("pattern or substitution")
-        elif c in " \t\n;&|<>":
-            causes.add("metacharacter")
-        elif c == "~":
-            if i == 0:
-                follows = source[1:2]
-                causes.add("leading-tilde" if follows in ("", "/") else "tilde")
-            elif source[i - 1] in "=:":
-                causes.add("tilde")
-        out.append(c)
-        i += 1
+            out.append(_ansi_c(text))
+        else:
+            if kind == "plain":
+                if text in "$`":
+                    causes.add("expansion")
+                elif not in_double:
+                    cause = _unquoted_cause(source, start)
+                    if cause:
+                        causes.add(cause)
+            out.append(text)
+    if in_double:
+        causes.add("unclosed quote")
     return "".join(out), frozenset(causes)
+
+
+def _unquoted_cause(source: str, i: int) -> str | None:
+    """What an unquoted character other than ``$`` and a backtick makes bash do."""
+    c = source[i]
+    if c in "*?[":
+        return "glob"
+    if c in "{}":
+        return "brace"
+    if c in "()":
+        return "pattern or substitution"
+    if c in " \t\n;&|<>":
+        return "metacharacter"
+    if c == "~":
+        if i == 0:
+            return "leading-tilde" if source[1:2] in ("", "/") else "tilde"
+        if source[i - 1] in "=:":
+            return "tilde"
+    return None
 
 
 def make_word(source: str) -> Word:
@@ -145,14 +170,12 @@ def _quoted_end(s: str, j: int, depth: int) -> int | None:
     ``j``, skipping nested expansions; None when the scanner does not follow it."""
     n = len(s)
     while j < n:
-        c = s[j]
-        if c == "\\":
-            if s[j + 1 : j + 2] == "\n":
-                return None  # a line continuation, which may join what is on either side
-            j += 2
-        elif c == '"':
-            return j + 1
-        elif c in "$`":
+        kind, after, c = _piece_at(s, j, in_double=True)
+        if kind == "continuation":
+            return None  # it may join what is on either side
+        if kind == "double":
+            return after
+        if kind == "plain" and c in "$`":
             end = _expansion_end(s, j, depth + 1)
             if end is None and c == "$" and s[j + 1 : j + 2] not in ("(", "{", "["):
                 end = j + 1  # a lone `$`
@@ -160,7 +183,7 @@ def _quoted_end(s: str, j: int, depth: int) -> int | None:
                 return None
             j = end
         else:
-            j += 1
+            j = after
     return None
 
 
@@ -177,21 +200,21 @@ def _nested_end(s: str, j: int, closer: str, depth: int) -> int | None:
     n = len(s)
     start = j
     while j < n:
-        c = s[j]
-        if c == "\\":
-            if s[j + 1 : j + 2] == "\n":
-                return None  # a line continuation, which may join what is on either side
-            j += 2
+        kind, after, c = _piece_at(s, j)
+        if kind in ("continuation", "unclosed", "ansi-c"):
+            return None  # a continuation may join what is on either side
+        if kind == "escape":
+            j = after
             continue
-        if c == closer and level == 0:
+        if kind == "plain" and c == closer and level == 0:
             if command and re.search(r"\bcase\b", s[start:j]):
                 return None
             return j + 1
-        if c in "'\"":
+        if kind in ("single", "double"):
             if not command:
                 return None
-            end = s.find("'", j + 1) + 1 if c == "'" else _quoted_end(s, j + 1, depth)
-            if not end:
+            end = after if kind == "single" else _quoted_end(s, after, depth)
+            if end is None:
                 return None
             j = end
             continue
@@ -200,7 +223,7 @@ def _nested_end(s: str, j: int, closer: str, depth: int) -> int | None:
                 return None
             end = _expansion_end(s, j, depth + 1)
             if end is None:
-                if c == "$" and s[j + 1 : j + 2] not in ("(", "{", "[", "'", '"'):
+                if c == "$" and s[j + 1 : j + 2] not in ("(", "{", "[", '"'):
                     j += 1  # a lone `$`
                     continue
                 return None
@@ -289,44 +312,33 @@ def word_parts(source: str) -> tuple[WordPart, ...]:
 
     i = 0
     while i < n:
-        c = source[i]
+        kind, after, c = _piece_at(source, i)
         nxt = source[i + 1 : i + 2]
-        if c == "\\":
-            if nxt == "\n":
-                # bash removes it before reading the word: it may join a name, or an
-                # extglob operator to its `(` (`@\\<newline>(foo)`, #108).
-                k = i
-                while source[k : k + 2] == "\\\n":
-                    k += 2
-                if source[k : k + 1] == "(" and segs and segs[-1][1] == i and (
-                    source[i - 1] in "+@!"
-                ):
-                    i = segs.pop()[0]
-                break
-            if nxt:
-                add(i, i + 2, nxt, "unquoted")
-            else:
-                add(i, i + 1, c, "unquoted")
-            i += 2
+        if kind == "unclosed":
+            break
+        if kind == "continuation":
+            # bash removes it before reading the word: it may join a name, or an
+            # extglob operator to its `(` (`@\\<newline>(foo)`, #108).
+            k = i
+            while source[k : k + 2] == "\\\n":
+                k += 2
+            if source[k : k + 1] == "(" and segs and segs[-1][1] == i and (
+                source[i - 1] in "+@!"
+            ):
+                i = segs.pop()[0]
+            break
+        if kind in ("escape", "single", "ansi-c"):
+            add(i, after, None if kind == "ansi-c" else c, "unquoted" if kind == "escape" else kind)
+            i = after
             continue
-        if c == "'":
-            end = source.find("'", i + 1)
-            if end < 0:
-                break
-            add(i, end + 1, source[i + 1 : end], "single")
-            i = end + 1
-            continue
-        if c == '"':
+        if kind == "double":
             first = len(segs)
-            j = i + 1
-            while j < n and source[j] != '"':
-                d = source[j]
-                if d == "\\" and source[j + 1 : j + 2] == "\n":
-                    break  # a line continuation: the string is not followed
-                if d == "\\" and source[j + 1 : j + 2] in ("$", "`", '"', "\\"):
-                    add(j, j + 2, source[j + 1], "double")
-                    j += 2
-                elif d in "$`":
+            j = after
+            while j < n:
+                kind, after, d = _piece_at(source, j, in_double=True)
+                if kind in ("double", "continuation"):
+                    break  # the end, or a string that is not followed
+                if kind == "plain" and d in "$`":
                     end = _expansion_end(source, j)
                     if end is None and d == "$" and source[j + 1 : j + 2] not in ("(", "{", "["):
                         end = j + 1  # a lone `$`, which lex_word counts as an expansion
@@ -335,8 +347,8 @@ def word_parts(source: str) -> tuple[WordPart, ...]:
                     add(j, end, None, "double")
                     j = end
                 else:
-                    add(j, j + 1, d, "double")
-                    j += 1
+                    add(j, after, d, "double")
+                    j = after
             if j >= n or source[j] != '"':
                 del segs[first:]
                 break
@@ -345,15 +357,6 @@ def word_parts(source: str) -> tuple[WordPart, ...]:
             else:
                 segs[first][0] = i
                 segs[-1][1] = j + 1
-            i = j + 1
-            continue
-        if c == "$" and nxt == "'":
-            j = i + 2
-            while j < n and source[j] != "'":
-                j += 2 if source[j] == "\\" else 1
-            if j >= n:
-                break
-            add(i, j + 1, None, "ansi-c")
             i = j + 1
             continue
         if c == "$" and nxt == '"':
@@ -558,20 +561,14 @@ def _brace_end(s: str, j: int) -> int | None:
     level = 0
     n = len(s)
     while j < n:
-        c = s[j]
-        if c == "\\":
-            if s[j + 1 : j + 2] == "\n":
-                return None  # a line continuation, which may join what is on either side
-            j += 2
+        kind, after, c = _piece_at(s, j)
+        if kind in ("continuation", "unclosed", "ansi-c"):
+            return None  # a continuation may join what is on either side
+        if kind in ("escape", "single"):
+            j = after
             continue
-        if c == "'":
-            end = s.find("'", j + 1)
-            if end < 0:
-                return None
-            j = end + 1
-            continue
-        if c == '"':
-            end = _quoted_end(s, j + 1, 0)
+        if kind == "double":
+            end = _quoted_end(s, after, 0)
             if end is None:
                 return None
             j = end
@@ -579,7 +576,7 @@ def _brace_end(s: str, j: int) -> int | None:
         if c in "$`" or (c in "<>" and s[j + 1 : j + 2] == "("):
             end = _expansion_end(s, j)
             if end is None:
-                if c == "$" and s[j + 1 : j + 2] not in ("(", "{", "[", "'", '"'):
+                if c == "$" and s[j + 1 : j + 2] not in ("(", "{", "[", '"'):
                     j += 1
                     continue
                 return None
@@ -631,40 +628,21 @@ def _text_specials(source: str) -> bool:
     """Whether ``source`` yields a ``$`` or a backtick as plain text once bash removes
     the quoting: inside single quotes, escaped with a backslash, decoded from ``$'…'``,
     or a ``$`` that starts no expansion (``"a[$"``)."""
-    i, n = 0, len(source)
-    in_double = False
-    while i < n:
-        c = source[i]
-        if c == "\\":
-            if i + 1 < n and source[i + 1] in "$`":
-                return True
-            i += 2
-            continue
-        if not in_double and c == "'":
-            end = source.find("'", i + 1)
-            body = source[i + 1 :] if end < 0 else source[i + 1 : end]
-            if "$" in body or "`" in body:
-                return True
-            i = n if end < 0 else end + 1
-            continue
-        if not in_double and c == "$" and source[i + 1 : i + 2] == "'":
-            j = i + 2
-            while j < n and source[j] != "'":
-                j += 2 if source[j] == "\\" else 1
-            decoded = _ansi_c(source[i + 2 : j])
-            if "$" in decoded or "`" in decoded:
-                return True
-            i = j + 1
-            continue
-        if c == '"':
+    i, in_double = 0, False
+    while i < len(source):
+        start = i
+        kind, i, text = _piece_at(source, start, in_double)
+        if kind == "double":
             in_double = not in_double
-            i += 1
-            continue
-        if c == "$":
-            after = source[i + 1 : i + 2]
+        elif kind != "plain":
+            if source[start] == "$":
+                text = _ansi_c(text)
+            if "$" in text or "`" in text:
+                return True
+        elif text == "$":
+            after = source[i : i + 1]
             if not after or after not in _EXPANSION_START or (in_double and after in "'\""):
                 return True
-        i += 1
     return False
 
 
@@ -696,21 +674,18 @@ def _hides_subscript(text: str) -> bool:
 
 
 def _unquoted_any(text: str, chars: str) -> bool:
-    """Whether ``text`` holds one of ``chars`` outside quotes and not escaped."""
-    i, quote = 0, ""
+    """Whether ``text`` holds one of ``chars`` outside quotes and not escaped. A ``$``
+    is skipped, so ``$'…'`` is read as ``'…'``: a ``\\'`` ends it, which finds more."""
+    i, in_double = 0, False
     while i < len(text):
-        c = text[i]
-        if c == "\\" and quote != "'":
-            i += 2
+        if text[i] == "$":
+            i += 1
             continue
-        if quote:
-            if c == quote:
-                quote = ""
-        elif c in "'\"":
-            quote = c
-        elif c in chars:
+        kind, i, piece = _piece_at(text, i, in_double)
+        if kind == "double":
+            in_double = not in_double
+        elif kind == "plain" and not in_double and piece in chars:
             return True
-        i += 1
     return False
 
 

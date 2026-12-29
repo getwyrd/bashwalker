@@ -18,7 +18,7 @@ import subprocess
 import pytest
 
 import bashwalker
-from bashwalker import WordPart
+from bashwalker import WordPart, arithmetic, walker, words
 from invariants import check_word
 
 
@@ -389,3 +389,40 @@ def test_a_continued_extglob_operator_is_not_literal(source, literal):
     parts = bashwalker.word_parts(source)
     assert [p.text for p in parts if p.literal] == literal
     assert "".join(p.source for p in parts) == source
+
+
+@pytest.mark.parametrize(
+    ("source", "in_double", "piece"),
+    [
+        ("ab", False, ("plain", 1, "a")),
+        ("$x", False, ("plain", 1, "$")),
+        (r"\ab", False, ("escape", 2, "a")),
+        ("\\", False, ("escape", 1, "\\")),
+        ("\\\nb", False, ("continuation", 2, "")),
+        (r"'a\'b", False, ("single", 4, "a\\")),
+        (r"$'a\'b'c", False, ("ansi-c", 7, r"a\'b")),
+        ("'ab", False, ("unclosed", 3, "ab")),
+        (r"$'ab\'", False, ("unclosed", 6, r"ab\'")),
+        ('"a"', False, ("double", 1, "")),
+        ('"', True, ("double", 1, "")),
+        # In double quotes only these are escaped, and `'` is text.
+        (r"\ab", True, ("plain", 1, "\\")),
+        (r"\$b", True, ("escape", 2, "$")),
+        ("\\\nb", True, ("continuation", 2, "")),
+        ("\\", True, ("plain", 1, "\\")),
+        ("'a'", True, ("plain", 1, "'")),
+        ("$'a'", True, ("plain", 1, "$")),
+    ],
+)
+def test_the_shared_reader_knows_bash_quoting(source, in_double, piece):
+    assert words._piece_at(source, 0, in_double) == piece
+
+
+def test_the_scanners_stay_as_coarse_as_they_were():
+    """The shared reader must not make a scanner excuse more (#193)."""
+    assert arithmetic._may_split("$'a")  # not closed: still an unquoted `$`
+    assert words._text_specials(r"$'\x24")
+    # `$$` is the process ID, so the quote after it is an ordinary one, which `\'` ends.
+    assert walker._regex_unproven(r"$$'a\'<b")
+    assert not walker._regex_unproven(r"$'a\'<b'")
+    assert words._unquoted_any(r"$'a\'<b'", "<")

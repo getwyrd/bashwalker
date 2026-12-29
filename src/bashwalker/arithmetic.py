@@ -46,7 +46,7 @@ from bashwalker.grammar import (
     _node_text,
     _opening,
 )
-from bashwalker.words import _NAME, lex_word, make_word
+from bashwalker.words import _NAME, _piece_at, lex_word, make_word
 
 _INT_CONSTANT = re.compile(r"(?<![\w$])(?:0[xX][0-9A-Fa-f]+|[0-9]+#[0-9A-Za-z@_]+|[0-9]+)(?![\w#])")
 _PURE_ARITHMETIC = re.compile(r"[\s0-9+\-*/%<>=!&|^~?:,()]*")
@@ -356,22 +356,14 @@ def _may_split(source: str) -> bool:
     `*`). Callers excuse a glob that ``_names`` judged an element name."""
     if _MANY_WORDS.search(source):
         return True
-    quote = None
-    k = 0
-    while k < len(source):
-        c = source[k]
-        if c == "\\" and quote != "'":
-            k += 2
-            continue
-        if quote == "'":
-            quote = None if c == "'" else quote
-        elif c == '"':
-            quote = None if quote == '"' else '"'
-        elif quote is None and c == "'":
-            quote = "'"
-        elif quote is None and c in "$`{*?[":
+    i, in_double = 0, False
+    while i < len(source):
+        first = source[i]
+        kind, i, _ = _piece_at(source, i, in_double)
+        if kind == "double":
+            in_double = not in_double
+        elif not in_double and first in "$`{*?[":  # also a whole `$'…'`
             return True
-        k += 1
     return False
 
 

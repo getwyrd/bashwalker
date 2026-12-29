@@ -80,6 +80,7 @@ from bashwalker.words import (
     _NAMED_DESCRIPTOR,
     _NAME_BYTES,
     _is_descriptor_token,
+    _piece_at,
     _reads_as_written,
     _unquoted_any,
     make_word,
@@ -776,49 +777,25 @@ def _regex_unproven(text: str) -> bool:
     ends the word there), or parentheses bash does not pair (a syntax error). bash pairs
     every unquoted, unescaped ``(`` and ``)``, also inside a bracket expression
     (`[[ x =~ [(] ]]` is an error)."""
-    i, quote, depth, angle = 0, "", 0, False  # quote: "'", '"' or "ansi" (`$'…'`)
+    i, in_double, depth, angle = 0, False, 0, False
+    braces = 0  # open `${`: a parameter expansion is read whole (`${v:-<}`)
     while i < len(text):
-        c = text[i]
-        if c == "\\" and quote != "'":
-            i += 2
-            continue
-        if quote:
-            if c == {"ansi": "'"}.get(quote, quote):
-                quote = ""
-        elif c == "$" and text[i + 1 : i + 2] == "$":
+        if not in_double and text.startswith("$$", i):
             i += 2  # `$$`, the shell's process ID: the next `{` or `'` is not a `$`'s
             continue
-        elif c == "$" and text[i + 1 : i + 2] == "[":
+        kind, i, c = _piece_at(text, i, in_double)
+        if kind == "double":
+            in_double = not in_double
+        elif kind != "plain" or in_double:
+            continue  # a quoted brace or parenthesis does not count (`${v:-"{"}`)
+        elif c == "$" and text[i : i + 1] == "{" and (braces or not depth):
+            # Inside parentheses bash pairs the parentheses in an expansion too (`(${v:-(})`
+            # is an error), so there it is scanned like the rest.
+            braces += 1  # only `${` nests (`${v:-[{]}` is one)
+        elif braces:
+            braces -= c == "}"
+        elif c == "$" and text[i : i + 1] == "[":
             return True  # `$[…]` arithmetic, which bash reads to its `]`
-        elif c == "$" and text[i + 1 : i + 2] == "'":
-            quote, i = "ansi", i + 1
-        elif c == "$" and text[i + 1 : i + 2] == "{" and not depth:
-            # A parameter expansion is read whole (`${v:-<}`): skip to its closing brace.
-            # Inside parentheses bash pairs the parentheses in it too (`(${v:-(})` is an
-            # error), so there it is scanned like the rest.
-            braces, i, inner = 1, i + 2, ""  # inner: the quote open in the expansion
-            while i < len(text) and braces:
-                if text[i] == "\\" and inner != "'":
-                    i += 1
-                elif inner:
-                    if text[i] == {"ansi": "'"}.get(inner, inner):
-                        inner = ""
-                elif text[i] == "$" and text[i + 1 : i + 2] == "$":
-                    i += 1  # `$$`, the PID: the `'` after it is an ordinary quote
-                elif text[i] == "$" and text[i + 1 : i + 2] == "'":
-                    inner, i = "ansi", i + 1  # `$'…'`: `\'` does not close it (#82)
-                elif text[i] in "'\"":
-                    inner = text[i]  # a quoted brace does not count (`${v:-"{"}`)
-                elif text[i] == "$" and text[i + 1 : i + 2] == "{":
-                    braces, i = braces + 1, i + 1  # only `${` nests (`${v:-[{]}` is one)
-                elif text[i] == "}":
-                    braces -= 1
-                i += 1
-            if braces:
-                return True
-            continue
-        elif c in "'\"":
-            quote = c
         elif c == "(":
             depth += 1
         elif c == ")":
@@ -827,8 +804,7 @@ def _regex_unproven(text: str) -> bool:
                 return True
         elif c in "<>" and not depth:
             angle = True
-        i += 1
-    return angle or depth != 0
+    return angle or depth != 0 or braces != 0
 
 
 def _values(node: tree_sitter.Node, role: str) -> list[tuple[tree_sitter.Node, str]]:

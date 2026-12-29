@@ -427,7 +427,15 @@ def make_word(source: str) -> Word:
 
 # --- word parts (#56) ----------------------------------------------------------------
 
-_PARAMETER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-]")
+# A bash name. ASCII only: bash takes no other letter in the C locale (#57), and `\w` in a
+# `str` pattern does. A pattern that excuses a word uses this one.
+_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+_NAME_BYTES = _NAME.encode()
+# What the grammar takes for a name (`Aé`), which a single-byte locale may make one: only
+# for a pattern that flags a word or skips over it, never for one that excuses it.
+_WIDE_NAME = r"[A-Za-z_]\w*"
+
+_PARAMETER = re.compile(_NAME + r"|[0-9@*#?$!-]")
 # Characters that end a tilde-prefix the scanner reads as one part (bash ends it at `/`,
 # or `:` in an assignment; anything else special is read on its own).
 _TILDE_STOP = frozenset("/:\\'\"$`*?[]{}()<>;&| \t\n~=")
@@ -435,7 +443,7 @@ _MAX_NESTING = 50
 _BRACKET_OPENS = frozenset("[$`~<>")
 _BRACKET_CLOSES = frozenset("]$`~<>")
 _BRACE_JOINS = frozenset("$`~=:\\")
-_NAME_EXPANSION = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*")
+_NAME_EXPANSION = re.compile(r"\$" + _NAME)
 # Characters a `\` changes in a pattern: the glob and bracket characters, extglob's, and
 # the backslash itself.
 _PATTERN_CHARS = frozenset("*?[]\\+@!()|")
@@ -1048,14 +1056,19 @@ def _kept_quotes(root: tree_sitter.Node) -> bool:
     return False
 
 
-def _escaped(source: bytes, i: int) -> bool:
-    count = 0
-    while i - count - 1 >= 0 and source[i - count - 1] == 0x5C:
-        count += 1
-    return count % 2 == 1
+def _exact(raw: bytes) -> str:
+    """The text of a fact, or one compared with a fact: a lone surrogate the caller passed
+    in is kept, so the text encodes back to the same bytes."""
+    return raw.decode("utf-8", "surrogatepass")
 
 
-def _touch(source: bytes, end: int, start: int) -> bool:
+def _lenient(raw: bytes) -> str:
+    """Text a check only searches for ASCII: a node may split a UTF-8 sequence, and what is
+    not UTF-8 becomes U+FFFD."""
+    return raw.decode("utf-8", "replace")
+
+
+def _touch(end: int, start: int) -> bool:
     """Whether a piece ending at ``end`` and one starting at ``start`` are one bash word:
     nothing between them, where the grammar splits a word bash reads whole
     (`A=(x)y`). Line continuations are removed before parsing (#118), so none lies
@@ -1207,10 +1220,10 @@ def _decoded(node: tree_sitter.Node) -> str:
     patterns checked on it are ASCII, and a node may split an invalid UTF-8 sequence, so
     it decodes leniently."""
     if node.type == "ansi_c_string":
-        return _ansi_c(node.text.decode("utf-8", "replace")[2:-1])
+        return _ansi_c(_lenient(node.text)[2:-1])
     if node.type == "concatenation":
         return "".join(_decoded(child) for child in node.children)
-    return lex_word(node.text.decode("utf-8", "replace"))[0]
+    return lex_word(_lenient(node.text))[0]
 
 
 def _hides_subscript(text: str) -> bool:
@@ -1259,7 +1272,7 @@ def _quoted_heredoc(body: tree_sitter.Node) -> bool:
 
 
 # A bash identifier: what bash takes as the NAME of a `NAME=value` assignment (#57).
-_IDENTIFIER = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*")
+_IDENTIFIER = re.compile(_NAME_BYTES)
 
 
 # Nodes a newline inside does not end the command line in: bash reads a quoted word or a
@@ -1323,12 +1336,12 @@ def _misplaced_heredoc(redirect: tree_sitter.Node, source: bytes) -> str | None:
     first = body.start_byte if body is not None else end.start_byte
     if first < start or source[start:first].strip(b" \t\n"):
         return "here-doc body the parser did not place where bash reads it"
-    delimiter = lex_word(parts["heredoc_start"].text.decode("utf-8", "surrogatepass"))[0]
-    lines = source[start : end.start_byte].decode("utf-8", "surrogatepass").split("\n")
+    delimiter = lex_word(_exact(parts["heredoc_start"].text))[0]
+    lines = _exact(source[start : end.start_byte]).split("\n")
     if (
         end.start_byte != start and source[end.start_byte - 1 : end.start_byte] != b"\n"
         or source[end.end_byte : end.end_byte + 1] not in (b"", b"\n")
-        or end.text.decode("utf-8", "surrogatepass") != delimiter
+        or _exact(end.text) != delimiter
         or delimiter in lines[:-1]
     ):
         return "here-doc delimiter line bash does not end the body on"
@@ -1353,7 +1366,7 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
         if node.is_missing:
             note("missing token")
         if node.type == "heredoc_start":
-            text = node.text.decode("utf-8", "surrogatepass")
+            text = _exact(node.text)
             if not (_PLAIN_DELIMITER.fullmatch(text) or _QUOTED_DELIMITER.fullmatch(text)):
                 note("here-doc delimiter is not a plain or fully quoted word")
         if node.type == "heredoc_redirect":
@@ -1426,27 +1439,6 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
             # shell; the grammar reads `coproc` as the command word and misparses
             # `coproc NAME { …; }`, so no fact about it holds (#26).
             note("coproc, whose command runs in a subshell the walker does not model")
-        if node.type == "for_statement":  # also `select`, which the grammar parses so
-            target = node.child_by_field_name("variable")
-            name = target.text.decode("utf-8", "replace") if target is not None else ""
-            if name in CODE_VARIABLES:
-                # `for PS4 in '$(id)'; do set -x; :; done` sets PS4 to each value.
-                note("a variable bash runs as code (PS4, PROMPT_COMMAND, …) is set")
-            if name in MODE_VARIABLES:
-                note("a shell option that changes how bash reads the line is set")
-            if name in FD_VARIABLES:
-                note("BASH_XTRACEFD, which can close the shell's stdin, is set")
-        if node.type == "expansion":
-            # `${PS4:='$(id)'}` and `${POSIXLY_CORRECT:=1}` assign the variable.
-            assigned = _DEFAULT_ASSIGNMENT.match(
-                source[_opening(source, node) : node.end_byte].decode("utf-8", "replace")
-            )
-            if assigned and assigned.group(1) in CODE_VARIABLES:
-                note("a variable bash runs as code (PS4, PROMPT_COMMAND, …) is set")
-            if assigned and assigned.group(1) in MODE_VARIABLES:
-                note("a shell option that changes how bash reads the line is set")
-            if assigned and assigned.group(1) in FD_VARIABLES:
-                note("BASH_XTRACEFD, which can close the shell's stdin, is set")
         if node.type == "expansion" and node.text.endswith(b"@P}"):
             # `${v@P}` expands v's value as a prompt, which runs `$(…)` in it; the value
             # is only known at run time.
@@ -1527,7 +1519,7 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
                 offset
                 and not unexpanded[i]
                 and not _escaped(source, i)
-                and not _pure(offset.group(1).decode("utf-8", "replace"))
+                and not _pure(_lenient(offset.group(1)))
             ):
                 # `${#:X}`, `${!:X}`: a substring of `$#` or `$!`, whose offset is
                 # arithmetic. The grammar has no node for it, so the arithmetic rule, which
@@ -1663,17 +1655,15 @@ class Walker:
     def joined(self, node: tree_sitter.Node) -> str:
         """The node's text as bash reads it, its line continuations removed: for a name,
         which checks and callers compare (`PS\\<newline>4` is `PS4`, #129)."""
-        return self.source[node.start_byte : node.end_byte].decode("utf-8", "surrogatepass")
+        return _exact(self.source[node.start_byte : node.end_byte])
 
     def span(self, start: int, end: int) -> str:
         """The text from ``start`` to ``end`` as written: with the line continuations
         removed inside it put back (`al\\<newline>pha`), so ``make_word`` reads it as bash
         does and its parts join to the source."""
         if not self.removed:
-            return self.source[start:end].decode("utf-8", "surrogatepass")
-        return self.written[self.position(start) : self.position(end, True)].decode(
-            "utf-8", "surrogatepass"
-        )
+            return _exact(self.source[start:end])
+        return _exact(self.written[self.position(start) : self.position(end, True)])
 
     def position(self, offset: int, end: bool = False) -> int:
         """Where ``offset`` of the parsed text is in the line as written. A removed
@@ -1711,17 +1701,17 @@ class Walker:
         source, i = self.source, start
         if start in self.descriptor_words:
             i = self.descriptor_words[start]
-            return i, source[i:start].decode("utf-8", "surrogatepass")
+            return i, _exact(source[i:start])
         while i > 0 and source[i - 1] not in b" \t\n;&|()<>":
             i -= 1
         if i == start:
             return None
-        return i, source[i:start].decode("utf-8", "surrogatepass")
+        return i, _exact(source[i:start])
 
     def note_descriptor_word(self, start: int, end: int) -> None:
         """Remember the word at ``start``-``end``, which the tree shows whole, if it is a
         `{name}` descriptor of a redirect that starts at ``end``."""
-        text = self.source[start:end].decode("utf-8", "surrogatepass")
+        text = _exact(self.source[start:end])
         if _NAMED_DESCRIPTOR.fullmatch(text) and _metachar_or_edge(self.source, start - 1):
             self.descriptor_words[end] = start
 
@@ -1931,7 +1921,7 @@ def _bracket_words(
     # Pieces with no space between them are one bash word (`a"b"`), as in `_simple`.
     words: list[list[int]] = []
     for start, end in sorted(pieces):
-        if words and _touch(source, words[-1][1], start):
+        if words and _touch(words[-1][1], start):
             words[-1][1] = end
         else:
             words.append([start, end])
@@ -2036,7 +2026,7 @@ def _publish(walker: Walker, pieces: list[tuple[tree_sitter.Node, str]]) -> None
     for node, role in sorted(pieces, key=lambda p: p[0].start_byte):
         if node.type == "comment":
             continue
-        if (groups and _touch(walker.source, groups[-1][1], node.start_byte)
+        if (groups and _touch(groups[-1][1], node.start_byte)
                 and groups[-1][2] == role):
             groups[-1][1] = node.end_byte
         else:
@@ -2276,7 +2266,7 @@ def _test_words_split(
             if piece.type == "concatenation":
                 stack.extend(piece.children)
             elif piece.type in ("word", "extglob_pattern", "regex") and _unquoted_any(
-                piece.text.decode("utf-8", "surrogatepass"),
+                _exact(piece.text),
                 _TEST_WORD_ENDS.get(role, _TEST_WORD_ENDS[None]),
             ):
                 return False
@@ -2287,7 +2277,7 @@ def _test_words_split(
                 # in an opaque regex leaf, so no invocation reports it.
                 return False
             elif role == "test_regex" and piece.type in ("word", "regex") and _regex_unproven(
-                piece.text.decode("utf-8", "surrogatepass")
+                _exact(piece.text)
             ):
                 return False
     return True
@@ -2399,7 +2389,7 @@ UNREAD_EXPANSION = "expansion in text the parser did not read"
 # number, `@` or `*`, then the end or an operator that takes a word or a pattern. What that
 # word holds is scanned on its own.
 _PLAIN_EXPANSION = re.compile(
-    rb"\$\{#?(?:[A-Za-z_][A-Za-z0-9_]*(?:\[(?:[0-9]+|[@*])\])?|[0-9]+|[@*#?$!-])"
+    rb"\$\{#?(?:" + _NAME_BYTES + rb"(?:\[(?:[0-9]+|[@*])\])?|[0-9]+|[@*#?$!-])"
     rb"(?:[}#%/^,]|:?[-+?])"
 )
 
@@ -2417,12 +2407,12 @@ def _expansion(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) ->
 INDIRECT = "!"  # an assignment through a name the walker cannot read (`${!x:=y}`)
 # Text the grammar did not parse as an expansion that may write a variable: `${`, an
 # optional `!`, a parameter, then a subscript or `=` / `:=` (#90, #119).
-_UNPARSED_WRITE = re.compile(rb"\$\{!?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])(?:\[|:?=)")
+_UNPARSED_WRITE = re.compile(rb"\$\{!?(?:" + _NAME_BYTES + rb"|[0-9]+|[@*#?$!-])(?:\[|:?=)")
 # A substring of `$#` or `$!`, up to the first `}`. `:-`, `:=`, `:?` and `:+` are other
 # operators.
 _SPECIAL_SUBSTRING = re.compile(rb"\$\{[#!]:(?![-=?+])([^}]*)")
 _MAY_ASSIGN = re.compile(
-    rb"\$\{(?:!(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])|[A-Za-z_][A-Za-z0-9_]*)(?:\[|:?=)"
+    rb"\$\{(?:!(?:" + _NAME_BYTES + rb"|[0-9]+|[@*#?$!-])|" + _NAME_BYTES + rb")(?:\[|:?=)"
 )
 
 
@@ -2458,7 +2448,7 @@ def _expansion_target(source: bytes, node: tree_sitter.Node) -> str | None:
         # `${1:=x}` and `${@:=x}`: bash refuses ("cannot assign in this way"); `${1a=x}`
         # is a bad substitution. Neither writes (#100).
         return None
-    return name.text.decode("utf-8", "surrogatepass")
+    return _exact(name.text)
 
 
 def _case(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
@@ -2651,7 +2641,7 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
             continue
         end, k = owner.end_byte, bisect.bisect_left(starts, owner.end_byte)
         chain = []
-        while k < len(pieces_after) and _touch(walker.source, end, pieces_after[k].start_byte):
+        while k < len(pieces_after) and _touch(end, pieces_after[k].start_byte):
             chain.append(pieces_after[k])
             end = pieces_after[k].end_byte
             k += 1
@@ -2678,9 +2668,7 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
             k = 0
             while k < len(ordered) and ordered[k].is_named:
                 j = k + 1
-                while j < len(ordered) and _touch(
-                    walker.source, ordered[j - 1].end_byte, ordered[j].start_byte
-                ):
+                while j < len(ordered) and _touch(ordered[j - 1].end_byte, ordered[j].start_byte):
                     j += 1
                 if not _is_late_prefix(walker, ordered[k].start_byte, ordered[j - 1].end_byte):
                     break
@@ -2770,7 +2758,7 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
         # space between them are one bash word (`export S'UDO_PROMPT'=x`).
         operands: list[list] = []
         for child in sorted(word_nodes, key=lambda n: n.start_byte):
-            if operands and _touch(walker.source, operands[-1][-1].end_byte, child.start_byte):
+            if operands and _touch(operands[-1][-1].end_byte, child.start_byte):
                 operands[-1].append(child)
             else:
                 operands.append([child])
@@ -2875,7 +2863,7 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
         # runs `exportfoo`, #55).
         groups.append([keyword.start_byte, keyword.end_byte])
     for child in sorted(word_nodes + others, key=lambda n: n.start_byte):
-        if groups and _touch(walker.source, groups[-1][1], child.start_byte):
+        if groups and _touch(groups[-1][1], child.start_byte):
             groups[-1][1] = child.end_byte
         else:
             groups.append([child.start_byte, child.end_byte])
@@ -2986,9 +2974,9 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
     )
 
 
-_DECLARED = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?\+?=(.*)", re.S)
+_DECLARED = re.compile(r"(" + _NAME + r")(\[[^\]]*\])?\+?=(.*)", re.S)
 _NUMBER_SUBSCRIPT = re.compile(r"\[[0-9]+\]")
-_SUBSCRIPTED = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[.*\])", re.S)
+_SUBSCRIPTED = re.compile(_NAME + r"(\[.*\])", re.S)
 
 
 def _declared(source: str) -> tuple[Assignment | None, bool]:
@@ -3132,7 +3120,7 @@ def _process_substitution(walker: Walker, node, ctx, depth, bound=()) -> None:
 
 _NUMBER_DESCRIPTOR = re.compile(r"[0-9]+")
 # bash's `{varname}` redirect: an identifier, optionally with one non-empty subscript.
-_NAMED_DESCRIPTOR = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]+\])?\}")
+_NAMED_DESCRIPTOR = re.compile(r"\{" + _NAME + r"(?:\[[^\]]+\])?\}")
 
 
 def _is_descriptor_token(text: str) -> bool:
@@ -3230,7 +3218,7 @@ def _redirect_operands(walker: Walker, spans, floor: int) -> list[tuple[int, int
             # `</x<CR>0>y`: bash reads `/x<CR>0` as one word, the grammar two.
             walker.note_untrusted("redirect operand the parser split where bash does not")
         if source[b : b + 1] in (b"<", b">") and _is_descriptor_token(
-            source[a:b].decode("utf-8", "surrogatepass")
+            _exact(source[a:b])
         ):
             if _skipped_word_before(source, a, floor):
                 walker.note_untrusted("redirect operand the parser split where bash does not")
@@ -3254,7 +3242,7 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
     # passes `b`). A close (`>&-`) has none.
     spans: list[list[int]] = []
     for t in targets:
-        if spans and _touch(walker.source, spans[-1][1], t.start_byte):
+        if spans and _touch(spans[-1][1], t.start_byte):
             spans[-1][1] = t.end_byte
         else:
             spans.append([t.start_byte, t.end_byte])
@@ -3372,7 +3360,7 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
             # Its words are the command's (`cat <<E x y` runs `cat x y`), as after a file
             # redirect's target; pieces with no space between them are one word (#74).
             if fname == "argument" and not piped:
-                if arguments and _touch(walker.source, arguments[-1][1], child.start_byte):
+                if arguments and _touch(arguments[-1][1], child.start_byte):
                     arguments[-1][1] = child.end_byte
                 else:
                     arguments.append([child.start_byte, child.end_byte])
@@ -3891,12 +3879,12 @@ def _builtin_head(words: list[Word], time_reserved: bool = True) -> int | None:
 UNREADABLE = -1
 
 
-_ASSIGNMENT_WORD = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
+_ASSIGNMENT_WORD = re.compile(_WIDE_NAME + r"(?:\[[^\]]*\])?\+?=")
 # A word bash reads as an assignment before the command: an identifier, written as it
 # is (no quote or escape in it), then an optional subscript and `=` or `+=`. A `]` in the
 # subscript's quotes does not close it (`B['key]=value']` is a command name, #124).
 _PREFIX_ASSIGNMENT = re.compile(
-    r"""[A-Za-z_][A-Za-z0-9_]*(?:\[(?:'[^']*'|"[^"\\]*"|[^\]'"\\])*\])?\+?=""", re.ASCII
+    _NAME + r"""(?:\[(?:'[^']*'|"[^"\\]*"|[^\]'"\\])*\])?\+?=""", re.ASCII
 )
 
 
@@ -3916,7 +3904,7 @@ def _is_late_prefix(walker: Walker, start: int, end: int) -> bool:
 
 # How a word that bash may read as an assignment starts. A subscript is not followed to its
 # end, so a command name such as `a[1]` matches too, which fails closed.
-_MAY_BE_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(?:\[|\+?=)")
+_MAY_BE_ASSIGNMENT = re.compile(_WIDE_NAME + r"(?:\[|\+?=)")
 
 
 def _assigns_after_time(words: list[Word], time_reserved: bool) -> bool:
@@ -4282,19 +4270,15 @@ _INT_CONSTANT = re.compile(r"(?<![\w$])(?:0[xX][0-9A-Fa-f]+|[0-9]+#[0-9A-Za-z@_]
 UNPROVEN_ARITHMETIC = "arithmetic on a value the walker cannot prove is a number"
 _PURE_ARITHMETIC = re.compile(r"[\s0-9+\-*/%<>=!&|^~?:,()]*")
 _ARITHMETIC_TESTS = ("-eq", "-ne", "-lt", "-le", "-gt", "-ge")
-_DECLARERS = ("declare", "typeset", "local", "export", "readonly")
-_INTEGER_DECLARERS = ("declare", "typeset", "local")
-# A declaration operand whose name is literal even if its value is not (`PATH="$PATH:/x"`).
-_STATIC_NAME = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
 # Builtins that write variables they are given.
 _VARIABLE_WRITERS = ("read", "printf", "mapfile", "readarray", "getopts", "wait")
 # `${!x*}`, `${!x@}`, `${!a[@]}`, `${!a[*]}` list names or keys and evaluate nothing.
-_DEFAULT_ASSIGNMENT = re.compile(r"\$\{([A-Za-z_]\w*)(?:\[[^\]]*\])?:?=")
-_INDIRECT_LISTING = re.compile(r"\$\{![A-Za-z_]\w*(?:[*@]|\[[*@]\])\}$")
+_DEFAULT_ASSIGNMENT = re.compile(r"\$\{(" + _NAME + r")(?:\[[^\]]*\])?:?=")
+_INDIRECT_LISTING = re.compile(r"\$\{!" + _NAME + r"(?:[*@]|\[[*@]\])\}$")
 
 
 def _node_text(node: tree_sitter.Node) -> str:
-    return node.text.decode("utf-8", "replace")
+    return _lenient(node.text)
 
 
 def _pure(text: str) -> bool:
@@ -4347,7 +4331,7 @@ def _name_words(node: tree_sitter.Node) -> list[tuple[int, str, bool, str]]:
     return result
 
 
-_ELEMENT_FORM = re.compile(r"[A-Za-z_]\w*\[[^\[\]*?]*\]")
+_ELEMENT_FORM = re.compile(_NAME + r"\[[^\[\]*?]*\]")
 
 
 def _operands(node: tree_sitter.Node, head: int) -> list[tuple[str, bool, str]]:
@@ -4635,7 +4619,7 @@ def _unproven_node(node: tree_sitter.Node, source: bytes) -> bool:
         text, causes = lex_word(_node_text(index))
         return bool(causes - {"glob"}) or not _index_pure(text)  # `${a[$"1"]}`: translated
     if kind == "expansion":
-        text = source[_opening(source, node) : node.end_byte].decode("utf-8", "replace")
+        text = _lenient(source[_opening(source, node) : node.end_byte])
         assigned = _DEFAULT_ASSIGNMENT.match(text)
         if assigned and assigned.group(1) in _BASH_INTEGERS:
             return True  # `${MAILCHECK:=$1}` assigns to an integer variable
@@ -4652,7 +4636,7 @@ def _unproven_node(node: tree_sitter.Node, source: bytes) -> bool:
         variable = node.child_by_field_name("variable")
         return variable is not None and _node_text(variable) in _BASH_INTEGERS
     if kind == "declaration_command":
-        keyword = node.children[0].text.decode() if node.children else ""
+        keyword = _node_text(node.children[0]) if node.children else ""
         sources = [_node_text(c) for c in _word_children(node)]
         words = [(t, lit, src) for (t, lit), src in zip(_lexed(node), sources)]
         return _unproven_declaration(keyword, words + _words_after_redirect(node))
@@ -4702,7 +4686,7 @@ def _unproven_node(node: tree_sitter.Node, source: bytes) -> bool:
         # included: like `eval`, it is opaque to the walker, and callers treat it so
         # (`may_rewire_stdin` is true for it).
         operands = _operands(node, i) + extra
-        if head in _DECLARERS:
+        if head in DECLARATION_BUILTINS:
             return _unproven_declaration(head, operands)
         rest = [(text, literal) for text, literal, _ in operands]
         if head == "let":
@@ -4754,8 +4738,8 @@ def _unproven_descriptor(redirect: tree_sitter.Node, source: bytes) -> bool:
     start = end  # back to the start of the word only, so many redirects cost no more
     while start and source[start - 1] not in b" \t\n;&|()<>":
         start -= 1
-    token = re.split(r"[\s;&|()<>]", source[start:end].decode(errors="replace"))[-1]
-    match = re.fullmatch(r"\{[A-Za-z_]\w*\[(.*)\]\}", token, re.S)
+    token = re.split(r"[\s;&|()<>]", _lenient(source[start:end]))[-1]
+    match = re.fullmatch(r"\{" + _NAME + r"\[(.*)\]\}", token, re.S)
     return match is None or not _index_pure(match.group(1))
 
 
@@ -4814,9 +4798,9 @@ def _may_split(source: str) -> bool:
 
 
 # A name written plainly, perhaps after an opening double quote (`"PATH=$x"`), up to `=`.
-_WRITTEN_NAME = re.compile(r'"?[A-Za-z_]\w*(?:\[[^\]$`"\\]*\])?\+?=')
-_DECLARED_NAME = re.compile(r"[A-Za-z_]\w*(?:\[.*\])?\+?", re.S)
-_ARRAY_LITERAL = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=\(")
+_WRITTEN_NAME = re.compile(r'"?' + _NAME + r'(?:\[[^\]$`"\\]*\])?\+?=')
+_DECLARED_NAME = re.compile(_NAME + r"(?:\[.*\])?\+?", re.S)
+_ARRAY_LITERAL = re.compile(_NAME + r"(?:\[[^\]]*\])?\+?=\(")
 
 
 def _unproven_declaration(keyword: str, words: list[tuple[str, bool, str]]) -> bool:
@@ -4825,7 +4809,7 @@ def _unproven_declaration(keyword: str, words: list[tuple[str, bool, str]]) -> b
     index is not literal numbers, or a value bash may reparse as a compound assignment.
     `declare -p`/`-f` only display. Each word is (text, literal, source as written)."""
     pairs = [(text, literal) for text, literal, _ in words]
-    if keyword in _INTEGER_DECLARERS and _display_only(pairs):
+    if keyword in NAMEREF_BUILTINS and _display_only(pairs):
         return False
     options = [text for text, literal in pairs if literal and text.startswith(("-", "+"))]
     # Bash reparses a value as a compound assignment, whose keys it evaluates, with `-a`
@@ -4833,12 +4817,12 @@ def _unproven_declaration(keyword: str, words: list[tuple[str, bool, str]]) -> b
     # that may already be an array (`b=(); declare 'b=([X]=1)'`). Only an unquoted
     # `name=(` is the grammar's array, whose keys the array rule checks; any other value
     # that may start with `(` (quoted, or from `$`, `` ` ``, `~` or `{`) is not proven.
-    arrays = keyword in _INTEGER_DECLARERS or any(o[0] == "-" and ("a" in o or "A" in o) for o in options)
+    arrays = keyword in NAMEREF_BUILTINS or any(o[0] == "-" and ("a" in o or "A" in o) for o in options)
     functions = any(o[0] == "-" and "f" in o for o in options)  # `export -f my-func`
     for text, literal, source in words:
         if text.startswith(("-", "+")):
             # `-i` adds the integer attribute; `+i` removes it.
-            if not literal or (keyword in _INTEGER_DECLARERS and text[0] == "-" and "i" in text[1:]):
+            if not literal or (keyword in NAMEREF_BUILTINS and text[0] == "-" and "i" in text[1:]):
                 return True  # `declare -i x`, `declare "$opt" x`
             continue
         if not literal and not _WRITTEN_NAME.match(source):
@@ -4848,7 +4832,7 @@ def _unproven_declaration(keyword: str, words: list[tuple[str, bool, str]]) -> b
         if literal and not functions and not _DECLARED_NAME.fullmatch(name):
             return True  # `declare -a {a='([X]=1)',b}`: brace expansion makes the name
         if arrays and equals and not _ARRAY_LITERAL.match(source):
-            written = _STATIC_NAME.match(source)  # `x[2]=$v`: only the value counts
+            written = _ASSIGNMENT_WORD.match(source)  # `x[2]=$v`: only the value counts
             value_literal = not lex_word(source[written.end() :])[1] if written else literal
             if not value_literal or value.startswith(("$", "`", "(", "~", "{")):
                 return True  # `declare -a "a=$X"`, `declare -a 'a=([X]=1)'`

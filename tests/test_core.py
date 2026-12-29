@@ -3263,3 +3263,26 @@ def test_plain_closes_and_descriptors_stay_trusted(command):
 def test_a_close_displays_without_the_next_descriptor():
     (close, _) = bashwalker.walk(": 3>&- 0</dev/null").invocations[0].redirects
     assert close.display == "3>&-"
+
+
+@pytest.mark.parametrize("form", [
+    "for {0} in x; do :; done", "select {0} in x; do :; done", 'echo "$a ${{{0}:=x}}"',
+    "cat <<E\n${{{0}:=x}}\nE", "f() {{ : $((${{{0}:=1}})); }}",
+])
+@pytest.mark.parametrize("name, reason", [
+    ("PS4", "a variable bash runs as code (PS4, PROMPT_COMMAND, …) is set"),
+    ("POSIXLY_CORRECT", "a shell option that changes how bash reads the line is set"),
+    ("BASH_XTRACEFD", "BASH_XTRACEFD, which can close the shell's stdin, is set"),
+])
+def test_a_special_variable_set_by_a_loop_or_a_default_is_untrusted(form, name, reason):
+    """`walk()` alone checks these names, from the assignments it lists (#183)."""
+    assert reason in bashwalker.walk(form.format(name)).untrusted
+
+
+@pytest.mark.parametrize("command", [
+    "export 'aé=x'", "command export aé", "declare aé", 'echo "${!aé[@]}"',
+])
+def test_a_name_with_a_letter_outside_ascii_is_not_proven(command):
+    """Python's `\\w` matches `é`, a bash name does not (#57, #183)."""
+    assert bashwalker.walk(command.replace("aé", "ab")).untrusted == ()
+    assert bashwalker.walk(command).untrusted

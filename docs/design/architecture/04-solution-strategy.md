@@ -45,5 +45,11 @@ scratch:
 3. Release v0.1.0, then v0.1.1 with the arithmetic rule (ADR-0009), v0.1.2 with the
    line-reading options rule (ADR-0010), v0.1.3 with the `enable` rule (#34), v0.1.4
    with the `BASH_XTRACEFD` rule (#35), and v0.1.5, the first release on PyPI (§7, #24).
+4. Publish more facts, so that callers need not read the source themselves: v0.2.0 with word
+   parts (#56) and the words outside simple commands (#58).
+5. Read lines closer to how bash does, and flag the misreads found on the way: v0.2.1 with
+   line continuations removed before the parse (proposal 0002, #118), v0.3.0 with the hidden
+   commands a trusted line could have (#143, #165, #167), and v0.3.1 with the stdin facts of
+   lines with `exec` (#202, #206).
 
 Next comes bash version support (proposal 0001). §9 has the order.

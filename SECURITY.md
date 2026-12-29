@@ -66,6 +66,15 @@ email **policy@getwyrd.dev**, with:
 
 We will acknowledge your report and keep you informed as we investigate.
 
+## Fuzzing
+
+A weekly workflow ([`fuzz.yml`](.github/workflows/fuzz.yml)) fuzzes `walk()`. Its log and the
+input it fails on are public, and anyone can run the same target, so a finding counts as
+disclosed from the start. A maintainer treats a crash, a stall or a refusal that quotes the
+input as a vulnerability: it gets at least priority P1, a fix with a test made from the input,
+and an advisory for the releases it affects. If you find one by running the fuzzer yourself,
+please report it privately, as above.
+
 ## Scope
 
 Until a format or interface is marked stable, behavioural changes to it are expected and

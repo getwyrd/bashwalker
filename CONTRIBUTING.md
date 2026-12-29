@@ -84,6 +84,19 @@ generates and from which seed. A difference that is not a security problem goes 
 `tests/differential/known.toml` with its reason. CI's `differential` jobs run it on bash
 5.1, 5.2 and 5.3.
 
+The fuzzer (`fuzz/fuzz_walk.py`) runs weekly in
+[`.github/workflows/fuzz.yml`](.github/workflows/fuzz.yml). To run it yourself, on Linux
+x86-64 with Python 3.12 to 3.14:
+
+```bash
+pip install --require-hashes -r .github/fuzz/requirements.txt
+python fuzz/seeds.py /tmp/corpus
+python fuzz/fuzz_walk.py /tmp/corpus -max_total_time=60 -artifact_prefix=/tmp/
+```
+
+A crash or a stall it finds may be a vulnerability, so report it privately
+([SECURITY.md](SECURITY.md)). Once fixed, its input becomes an ordinary test.
+
 The status checks `main` requires are listed in
 [`.github/required-checks.txt`](.github/required-checks.txt). A maintainer can see whether
 the repo's settings and branch protection still match it, and the rest of the settings

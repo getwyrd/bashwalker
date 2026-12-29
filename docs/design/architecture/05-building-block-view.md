@@ -80,6 +80,7 @@ None of these ship in the package:
 |---|---|
 | `tests/test_core.py` | Unit and abuse-case tests for every rule (§14.6). Covers the arithmetic cases that run in bash (`ARITHMETIC_SINKS`) and the cases flagged even though they are safe (`ARITHMETIC_UNPROVEN`). |
 | `tests/test_differential.py`, `tests/oracle.py`, `tests/differential/known.toml` | The differential test: generated lines checked against `bash -n`, shfmt and bash's own reprint in bubblewrap (§8.5) |
+| `fuzz/`, `tests/invariants.py` | The Atheris fuzz target for `walk()`, and the checks it makes on any text: only `ParseRefused`, with a fixed text; bounded time; facts that fit together (#196) |
 | `scripts/build_bash.py` | Builds bash 5.1–5.3 from source for the differential job |
 | `scripts/repo-settings.py` | Checks and applies the repository's GitHub settings and branch protection |
 | `.github/triage/` | The issue triage bot (ADR-0005) |

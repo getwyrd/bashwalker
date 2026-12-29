@@ -19,6 +19,7 @@ import pytest
 
 import bashwalker
 from bashwalker import WordPart
+from invariants import check_word
 
 
 def parts(source: str) -> list[tuple[str | None, str, str]]:
@@ -266,24 +267,10 @@ def _generated(count: int, seed: int) -> list[str]:
 
 @pytest.mark.parametrize("source", list(EXAMPLES) + _generated(3000, 56) + _generated_paths(500, 73))
 def test_word_parts_invariants(source):
-    """The parts cover the source in order; a word is literal exactly when every part is;
-    then their text is the word's text; an unresolved part carries no text."""
     word = bashwalker.make_word(source)
+    assert word.source == source
     assert word.parts == bashwalker.word_parts(source)
-    assert "".join(p.source for p in word.parts) == source
-    assert all(p.source for p in word.parts) or source in ("",)
-    assert word.literal == all(p.literal for p in word.parts)
-    if word.literal:
-        assert "".join(p.text for p in word.parts) == word.text
-    for part in word.parts:
-        assert part.literal == (part.text is not None)
-        if part.literal and part.quoting == "single":
-            # A part's source is its own text, with the quote marks in it.
-            assert part.source.replace("'", "") == part.text, (source, part)
-        assert part.quoting in ("unquoted", "single", "double", "ansi-c", "locale")
-    # Adjacent literal parts in the same quoting are one part.
-    for one, two in itertools.pairwise(word.parts):
-        assert not (one.literal and two.literal and one.quoting == two.quoting)
+    check_word(word)
 
 
 def test_word_parts_nesting_is_bounded():

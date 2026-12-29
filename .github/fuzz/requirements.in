@@ -1,0 +1,7 @@
+# The fuzzer (.github/workflows/fuzz.yml, #196), in a file of its own: it has wheels only for
+# CPython 3.12 to 3.14 on Linux x86-64, so it can't go into the project's `dev` extra.
+# What it fuzzes needs comes from .github/ci/requirements.txt.
+# Compile with:
+#   pip-compile --allow-unsafe --generate-hashes --strip-extras requirements.in
+# Every pin is at least 7 days old when chosen.
+atheris

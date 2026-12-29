@@ -62,4 +62,5 @@ that fails without it.
 | Unit and abuse-case | `tests/test_core.py`: every rule, every proven form, every flagged form, refusals and limits (§14.6) | Every pull request, Python 3.11 and 3.14 |
 | Bash-run sinks | Each `ARITHMETIC_SINKS` entry should be a line that really runs a payload in bash; the unit test checks only that it is flagged | By hand when an arithmetic rule changes. **[OPEN]** Run them in bash in CI, as the differential job does for its lines |
 | Differential | `tests/test_differential.py` against bash 5.1–5.3, shfmt and bash's reprint | Every pull request |
+| Fuzzing | `fuzz/fuzz_walk.py`: text the fuzzer makes up, from the suite's lines on, for crashes, stalls, refusals that quote the input and facts that contradict each other (#196). Not for commands the walk misses: only the differential test compares with bash | Weekly, 30 minutes; its checks on the suite's lines on every pull request |
 | Caller corpus | A caller's policy over its recorded command lines, compared with the last release | Before a release that changes facts |

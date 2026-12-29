@@ -1,0 +1,46 @@
+name: fuzz
+
+# Fuzzes walk() with Atheris (fuzz/fuzz_walk.py, #196), weekly and for a fixed time. Not a
+# required check: what a fuzzer finds differs from run to run. The checks it makes run on the
+# test suite's lines in every pull request (tests/test_invariants.py).
+#
+# A finding fails the job. Its input is in the log and the `fuzz-finding` artifact, which
+# anyone can read, so it counts as disclosed: SECURITY.md, "Fuzzing", says what follows.
+on:
+  schedule:
+    - cron: "41 3 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Install
+        run: |
+          python -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r .github/ci/requirements.txt
+          python -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r .github/fuzz/requirements.txt
+          python -m pip install --quiet --no-deps --no-build-isolation -e .
+          python -m pip check
+      - name: Fuzz walk() for 30 minutes
+        run: |
+          mkdir finding
+          python fuzz/seeds.py corpus
+          python fuzz/fuzz_walk.py corpus -max_total_time=1800 -max_len=4096 -timeout=30 -artifact_prefix=finding/
+      - name: Keep the failing input
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-finding
+          path: finding
+          if-no-files-found: ignore
+          retention-days: 30

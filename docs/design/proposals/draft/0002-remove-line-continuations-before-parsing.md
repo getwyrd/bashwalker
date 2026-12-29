@@ -211,7 +211,7 @@ All are met. The tests, in `tests/test_core.py` unless named otherwise:
 
 | Criterion | Test |
 |---|---|
-| Continued lines read as bash reads them, on every supported bash | `test_words_across_line_continuations_are_bash_s`, `test_a_trailing_line_continuation_is_removed_by_bash_c` (`tests/test_differential.py`) |
+| Continued lines read as bash reads them, on every supported bash | `test_words_across_line_continuations_are_bash_s`, `test_a_redirect_target_across_a_line_continuation_is_bash_s`, `test_a_trailing_line_continuation_is_removed_by_bash_c` (`tests/test_differential.py`) |
 | Fallback cases are walked as written and untrusted | `test_a_continuation_no_tree_shows_is_walked_as_written_and_untrusted`, `test_a_continuation_in_a_span_the_tree_keeps_is_walked_as_written` |
 | A here-doc's delimiter | `test_a_continuation_in_a_heredoc_delimiter_is_untrusted` (#137) |
 | No reason is dropped | `test_removing_continuations_drops_no_reason` |

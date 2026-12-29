@@ -1349,6 +1349,73 @@ def test_a_command_after_a_pipeline_reads_the_shell_s_stdin(command, kinds):
     assert " ".join(got[name] for name in sorted(got, key=command.index)) == kinds
 
 
+@pytest.mark.parametrize("command, kinds", [
+    # `exec COMMAND`: its redirects are that command's.
+    ("a | exec b f 2>/dev/null", "a:terminal exec:pipe"),
+    ("exec bash <<<x", "exec:literal"),
+    ("a | exec -a n b </dev/null", "a:terminal exec:unknown"),
+    # A lone `exec`: they stay, for the later commands of the same shell.
+    ("a | { exec -a n </dev/null; b; }", "a:terminal b:unknown"),
+    ("a; exec <x; b; c | d", "a:terminal b:unknown c:unknown d:pipe"),
+    ("exec -c -l -a n -- <x; b", "b:unknown"),
+    ("e\\xec <x; b", "b:unknown"),
+    ("command exec <x; b", "b:unknown"),
+    ("time -p exec <x; b", "b:unknown"),
+    ("! exec <x; b", "b:unknown"),
+    ("a || exec <x; b", "a:terminal b:unknown"),
+    ("if exec <x; then b; else c; fi", "b:unknown c:unknown"),
+    ("{ exec <x; } 2>/dev/null; b", "b:unknown"),
+    ("exec <<<x; b", "exec:literal b:unknown"),
+    ("exec <x; b <<<y", "b:literal"),
+    ("exec <x; b $(c)", "b:unknown c:unknown"),
+    ("exec <<E && b\nx\nE", "b:unknown"),
+    ("{ exec <x; } 3<<E && b\nx\nE", "b:unknown"),
+    # Only a redirect that may touch descriptor 0 changes stdin.
+    ("exec 2>/dev/null; b", "b:terminal"),
+    ("exec >log 2>&1; a | b", "a:terminal b:pipe"),
+    ("exec 3<x 4<&0; b", "b:terminal"),
+    ("exec 3<&0-; b", "b:unknown"),
+    ("exec 0<&-; b", "b:unknown"),
+    ("exec {v}<&-; b", "b:unknown"),
+    ("exec 3>&$x; b", "b:unknown"),
+    # What a subshell does ends with it.
+    ("(exec <x; a); b", "a:unknown b:terminal"),
+    ("a | exec <x; b", "a:terminal b:terminal"),
+    ("exec <x | a; b", "a:pipe b:terminal"),
+    ("a $(exec <x; b); c", "a:terminal b:unknown c:terminal"),
+    ("a <(exec <x; b); c", "a:terminal b:unknown c:terminal"),
+    ("exec <x & b", "b:terminal"),
+    ("a | { exec <x; b; }; c", "a:terminal b:unknown c:terminal"),
+    # The grammar puts a list into a pipeline; bash runs its `exec` in the shell itself.
+    ("a | b | c && exec <x\nd", "a:terminal b:pipe c:pipe d:unknown"),
+    ("a <<E | b && exec <x\nx\nE\nd", "a:literal b:pipe d:unknown"),
+    ("a | b <<E && exec <x\nx\nE\nc", "a:terminal b:literal c:unknown"),
+    ("a | b 2>y <<E | c || exec <x\nx\nE\nd", "a:terminal d:unknown"),
+    ("exec <x || a 2>y | b 2>&1 | c\nd", "a:unknown d:unknown"),
+    # In a loop, the next pass reads it too; a command before the loop does not.
+    ("a; while :; do b; exec <x; done; c", "a:terminal b:unknown c:unknown"),
+    ("for i in 1 2; do (a; exec <x); done; b", "a:terminal b:terminal"),
+    ("for i in 1 2; do a; exec 2>x; done", "a:terminal"),
+    # A function runs where it is called, so its `exec` may change any command's stdin.
+    ("a; f() { exec <x; }; f; b", "a:unknown b:unknown"),
+    ("a; f() ( exec <x ); f; b", "a:terminal b:terminal"),
+    ("f() { exec 2>x; }; f; b", "b:terminal"),
+    # bash 5.1 and 5.2 keep the redirects of an `exec` that fails, 5.3 undoes them.
+    ("exec -z <x; b", "b:unknown"),
+    ("shopt -s execfail; exec nosuch <x; b", "b:unknown"),
+    # Code the walker does not see may run any `exec`.
+    ("a; exec 2>x; eval y", "a:unknown"),
+])
+def test_exec_changes_the_stdin_of_what_runs_after_it(command, kinds):
+    """#202"""
+    walked = bashwalker.walk(command)
+    assert walked.untrusted == ()
+    got = {i.words[0].text: i.stdin.kind for i in walked.invocations}
+    for expected in kinds.split():
+        name, kind = expected.split(":")
+        assert got[name] == kind, (command, name)
+
+
 def test_rule3_path_stdin_keeps_its_redirect():
     # The stdin is unknown, but the redirect stays for a caller that resolves the path
     # when the command runs. Only fd 0 is stdin.
@@ -2978,6 +3045,9 @@ def test_command_head_and_stdin_rewiring():
     assert bashwalker.command_head(first("PATH=x >/dev/null")) is None
     assert bashwalker.may_rewire_stdin(first("exec <x"))
     assert not bashwalker.may_rewire_stdin(first("exec"))
+    assert not bashwalker.may_rewire_stdin(first("exec 2>/dev/null"))
+    assert bashwalker.may_rewire_stdin(first("exec cat <x"))  # goes on under execfail
+    assert bashwalker.may_rewire_stdin(first("exec 3<&0-"))
     assert bashwalker.may_rewire_stdin(first("$x"))
     assert bashwalker.may_rewire_stdin(first("builtin eval x"))
 

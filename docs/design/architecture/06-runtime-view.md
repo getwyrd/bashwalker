@@ -36,7 +36,7 @@ sequenceDiagram
     V-->>W: invocations, assignments, redirects
     W->>W: _check_walk: every node visited, one invocation per simple command
     W->>W: whole-line checks: arithmetic, code variables, substitution text
-    W->>W: untrusted tree or a stdin-changing command → stdin unknown
+    W->>W: untrusted tree, unseen code or after an exec that changes it → stdin unknown
     W-->>C: Walk
     C->>C: apply its own policy to the facts
 ```
@@ -70,13 +70,18 @@ untrusted.
 - **Untrusted tree.** The walk still returns its facts, but every invocation's stdin is
   `unknown`, and the caller must not rely on any fact that would allow a command.
 - **A command that may change the shell's own stdin.** `may_rewire_stdin` covers:
-  - `exec` with a redirect;
+  - `exec` with a redirect that may touch descriptor 0 (`exec 2>/dev/null` does not);
   - `eval`, `source`, `.`, `fc`, `trap` and `alias`;
   - a builtin with a code option (`mapfile`/`readarray -C`, `complete`/`compgen -C`/`-F`,
     `bind -x`, `enable -f`, `jobs -x`);
   - a non-literal command word.
 
-  Every invocation's stdin then becomes `unknown`, because any of them may run after it.
+  After `exec`, the stdin of every later command of the same shell environment is `unknown`,
+  unless a pipe or its own here-doc or here-string gives it one (#202). What `exec` does in a
+  subshell (`( … )`, a pipeline stage, a substitution, a command run with `&`) ends with it.
+  In a loop the commands before it count too, and an `exec` in a function body makes every
+  invocation's stdin `unknown`, because the function may be called anywhere. So does any of
+  the other forms: code the walker can't see may run `exec` before any command.
 - **Code bashwalker cannot see.** `eval`, `source`, `.`, `fc`, `trap`, `alias` and a
   non-literal command word are reported as commands, not as what they will run
   (`SHELL_RUNNERS`, `CODE_LATER`). A caller that must know treats them as opaque (§14.8).

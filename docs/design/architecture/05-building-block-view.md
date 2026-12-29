@@ -41,6 +41,7 @@ graph TB
         walk["walk()<br/>size cap, then orchestration"]
         parse["parse_source()<br/>pinned grammar"]
         rule1["untrusted_features()<br/>Rule 1: grammar disagreements"]
+        cont["_normalized()<br/>line continuations removed, offset map"]
         walker["Walker + HANDLERS<br/>Rule 2: one handler per node kind"]
         lex["lex_word() / make_word() / word_parts()<br/>Rule 3: literal flag and word parts"]
         arith["_unproven_arithmetic()<br/>Rule 1: run-time values in arithmetic"]
@@ -52,6 +53,8 @@ graph TB
     caller --> walk
     walk --> parse --> ts
     walk --> rule1
+    walk --> cont
+    cont -->|"second parse"| parse
     walk --> walker
     walker --> lex
     walk --> arith
@@ -64,6 +67,7 @@ graph TB
 | `walk()` | Refuses oversized input before parsing; runs the rules in order; applies the checks that need the whole walk (a variable bash runs as code, assigned text holding a substitution, no stdin fact from an untrusted tree) | Yes |
 | `parse_source()` | The one entry point to the pinned grammar | Yes |
 | `untrusted_features()` | Rule 1, the parse-level part: `ERROR` and `MISSING` nodes and forms the grammar reads differently from bash (§14.5). Checks that need the walk (operands, arithmetic, `coproc`, variables bash runs as code) are added by the walker and `walk()`, so its empty result is not a trust verdict (§3.2, §8.1) | Yes |
+| `_normalized()` | Removes the line continuations bash removes, before the walk (#118, §6.1): gives the joined text, its tree from a second parse, and where the removed pairs were, from which the `Walker` maps spelling and offsets back to the line as written. Where a tree keeps a continuation or cannot show what bash keeps, the line is walked as written | Yes |
 | `Walker`, `HANDLERS`, `_check_walk()` | Rule 2: visits every named node once; builds one `Invocation` per simple command, and one `ConstructWord` per word of a `for` list, `case`, `[[ … ]]`, array assignment or here-doc body (#58); refuses when a node or command is missed or a budget runs out | Yes |
 | `lex_word()`, `make_word()` | Rule 3: quote removal as bash does it; a word is literal only with no expansion, glob, brace, tilde or decoding | Yes |
 | `word_parts()` | Rule 3: splits a word as written into its literal fragments and unresolved parts, in order, for `Word.parts` (§8.3) | Yes |

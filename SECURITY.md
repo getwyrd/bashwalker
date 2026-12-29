@@ -4,8 +4,11 @@ bashwalker is early software (0.x). Its API isn't stable yet, but it makes one
 security promise: a fact `walk()` reports as proven holds for bash, in the
 supported versions (today 5.1–5.3 at the patch levels CI tests: 5.1.16, 5.2.37 and 5.3.20;
 see architecture §1.5). Other patch levels of those releases are expected to agree but are
-not tested; a disagreement on one is in scope. Also, the facts hold for a line run on its own in a new shell the caller starts for it, `env -i VAR=… bash --norc --noprofile -c "$line"`: a bash built without `--enable-strict-posix-default`, no other option flags, not started as `sh`, with messages in the C locale (`LC_ALL` unset or `C`, and `LC_MESSAGES=C`) so `$"…"` is not translated, and none of the caller's variables one bash runs as code or reads as options (`PS0`–`PS4`, `PROMPT_COMMAND`, `BASH_ENV`, `ENV`, `MAILPATH`, `FCEDIT`, `EDITOR`, `BASHOPTS`, `SHELLOPTS`, `POSIXLY_CORRECT`, `BASH_COMPAT`, `histchars`, `BASH_XTRACEFD`) or an exported function (`BASH_FUNC_…`). Such a shell has history expansion, POSIX mode, `keyword` and alias expansion off, `interactive_comments` on, every other option at bash's default, and no function, alias or trap. A shell that has already run another line carries that line's state into the next (functions, aliases, options, traps, `exec` redirections, variables, the working directory), which the next walk does not see; for such a shell, or an interactive one with startup files, the facts do not hold. `terminal` stdin means the stdin the caller gave bash
-(architecture §3.2). The known exceptions, in the latest release and on `main`, are listed
+not tested; a disagreement on one is in scope. The facts are for a line run on its own in a
+new, non-interactive bash with no startup files and a clean environment. They do not hold in
+an interactive shell or in one that has already run another line. The exact preconditions are
+in [architecture §3.2](docs/design/architecture/03-context-and-scope.md#preconditions-for-the-facts).
+The known exceptions, in the latest release and on `main`, are listed
 in [§14.9](docs/design/architecture/14-threat-model.md#149-gaps-and-their-disposition),
 each with its issue. Its callers
 decide whether a command runs based on those facts; nl-shell and pdca-harness are the first,

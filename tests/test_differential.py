@@ -614,8 +614,10 @@ def test_a_redirect_target_across_a_line_continuation_is_bash_s(text, tmp_path):
     )
     walked = bashwalker.walk(text)
     assert UNREMOVED_REASON not in walked.untrusted
-    targets = [r.target.text for r in walked.redirects if r.operator == ">"]
-    assert targets == [f.name for f in tmp_path.iterdir()] == ["out"]
+    targets = {r.operator: r.target.text for r in walked.redirects}
+    assert [targets.pop(">")] == [f.name for f in tmp_path.iterdir()] == ["out"]
+    # bash fails on an input it cannot open, so the one it opened is `/dev/null`.
+    assert targets == ({"<": "/dev/null"} if "<" in text else {})
 
 
 UNREMOVED_REASON = "backslash-newline the walker could not remove"

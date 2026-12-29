@@ -4,12 +4,13 @@ and helpers that read a node or the bytes around it."""
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Iterator
 
 import tree_sitter
 import tree_sitter_bash
 
-from bashwalker.facts import ParseRefused
+from bashwalker.facts import MAX_PARSE_SECONDS, ParseRefused
 from bashwalker.words import _NAME_BYTES
 
 LANGUAGE = tree_sitter.Language(tree_sitter_bash.language())
@@ -39,8 +40,27 @@ def named_kinds() -> tuple[str, ...]:
     return tuple(sorted(kinds))
 
 
-def parse_source(source: bytes) -> tree_sitter.Tree:
-    """Parse ``source`` with the pinned grammar (the one entry point to the parser)."""
+def parse_source(source: bytes, max_seconds: float = MAX_PARSE_SECONDS) -> tree_sitter.Tree:
+    """Parse ``source`` with the pinned grammar (the one entry point to the parser). Raises
+    ``ParseRefused`` when that takes over ``max_seconds`` of CPU time: some short lines
+    take the parser exponential time (`[ a =~ b ]|` repeated 30 times, #226).
+
+    The parser asks between its steps whether to stop, so it can run past the limit by the
+    one step it is in. It asks only when it reads the text through a callback, and a tree
+    parsed that way reads each node's text through the callback again. So the first parse
+    only shows that half the time is enough, and the second one, of the bytes, does the
+    same work in the other half."""
+    end = time.thread_time() + max_seconds / 2
+    try:
+        tree_sitter.Parser(LANGUAGE).parse(
+            lambda offset, point: source[offset:],
+            progress_callback=lambda offset, has_error: time.thread_time() >= end,
+        )
+        stopped = time.thread_time() >= end  # it does not ask on a short line
+    except ValueError:  # what the binding raises for a parse that was stopped
+        stopped = True
+    if stopped:
+        raise ParseRefused("parse budget exceeded")
     return tree_sitter.Parser(LANGUAGE).parse(source)
 
 

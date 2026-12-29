@@ -62,6 +62,7 @@ untrusted.
 
 - **Refusal.** These raise `ParseRefused` with fixed text:
   - input over `max_input_bytes`, checked before parsing;
+  - a parse over `max_parse_seconds` of CPU time;
   - a walk over `max_work` nodes or `max_depth` levels;
   - a node the walk did not visit;
   - a word the grammar cut inside a character, which only a lone surrogate or a NUL near one

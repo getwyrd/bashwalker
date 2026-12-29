@@ -30,7 +30,7 @@ or runs over its budget is refused (Rule 5, §8.4).
 | A line that changes how bash reads its later commands | Trust only listed `set`/`shopt` options; unseen code that runs before another command is untrusted | ADR-0010 |
 | The grammar disagrees with bash on some forms | Rule 1 marks those forms untrusted; the differential test hunts for new ones | ADR-0006, §8.1, §8.5 |
 | A node the walk silently skips | Rule 2: a handler for every node kind, checked against the tree on every walk | ADR-0008, §8.2 |
-| Hostile input as denial of service | Rule 5: size cap before parsing, work and depth budgets | §8.4 |
+| Hostile input as denial of service | Rule 5: size cap before parsing, parse time, work and depth budgets | §8.4 |
 | Lines that mean different things in different bash versions | **[OPEN]** Facts that hold for every bash version the caller names | Draft proposal 0001 |
 
 All five ADRs are Proposed.

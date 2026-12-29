@@ -204,10 +204,19 @@ There is no file kind: a path can name any descriptor at run time, so `<path` gi
 
 ## 8.4 Rule 5: bounded work
 
-`Limits` sets three bounds: `max_input_bytes` (8 KiB), `max_work` (4096 nodes) and
-`max_depth` (100 levels). tree-sitter-bash's parse time grows with the square of the input,
-so the size cap is checked before encoding and again before parsing. Callers can pass their
-own limits.
+`Limits` sets four bounds: `max_input_bytes` (8 KiB), `max_work` (4096 nodes),
+`max_depth` (100 levels) and `max_parse_seconds` (0.5). tree-sitter-bash's parse time
+normally grows with the square of the input, so the size cap is checked before encoding and
+again before parsing. Callers can pass their own limits.
+
+For some short lines the parser takes exponential time (`[ a =~ b ]|` 30 times, #226), and
+inside it no other limit applies. So `parse_source()` limits its CPU time to
+`max_parse_seconds`. It parses once under half of that, which the parser checks between its
+steps, and raises `ParseRefused("parse budget exceeded")` when the half runs out; otherwise
+it parses again for the tree it returns, which is the same work. The step the parser is in
+is finished first: in our tests the refusal came at up to about twice the limit. This is
+the one limit that depends on the machine: a line near it can be refused on one run and
+walked on the next. The slowest ordinary line at the size cap we found needs about 0.08 s for both parses.
 
 `Walk.work` is the number of nodes the walk visited, the count `max_work` bounds: walking
 the same line again under the same limits with only `max_work` lowered to `w.work`
@@ -216,9 +225,9 @@ the same line again under the same limits with only `max_work` lowered to `w.wor
 (the text of `bash -c '…'` or `eval '…'`) shares one budget across the outer walk and every
 nested one: it passes each nested walk its own limits with `max_work` set to what is left,
 `replace(limits, max_work=remaining)`, and subtracts that walk's `work` (#91). Building a
-fresh `Limits(max_work=remaining)` would reset `max_input_bytes` and `max_depth` to their
-defaults. Those two still apply per walk, and parsing is not charged to the budget: the size
-cap bounds it.
+fresh `Limits(max_work=remaining)` would reset `max_input_bytes`, `max_depth` and `max_parse_seconds` to their
+defaults. Those three still apply per walk, and parsing is not charged to the budget: the size
+cap and `max_parse_seconds` bound each parse.
 
 The budget does not cover the scans of the whole tree either: `untrusted_features()` and the
 arithmetic rule run before and after the walk, not in it. Some do work at each level for all

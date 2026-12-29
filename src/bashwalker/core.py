@@ -73,6 +73,7 @@ from bashwalker.facts import (
     DEFAULT_LIMITS,
     MAX_DEPTH,
     MAX_INPUT_BYTES,
+    MAX_PARSE_SECONDS,
     MAX_WORK,
     PIPE,
     TERMINAL,
@@ -139,14 +140,14 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
     data = source.encode("utf-8", "surrogatepass")
     if len(data) > limits.max_input_bytes:
         raise refused
-    tree = parse_source(data)
+    tree = parse_source(data, limits.max_parse_seconds)
     # Before any scan of the tree: the scans run outside the work budget, and several do
     # work at each level for all that is inside it (#173).
     _refuse_deep(tree, limits.max_depth)
     # The scan runs on the line as written on every path, so removing continuations never
     # drops a reason (proposal 0002).
     found = untrusted_features(tree, data)
-    normalized = _normalized(tree, data)
+    normalized = _normalized(tree, data, limits.max_parse_seconds)
     if isinstance(normalized, tuple):
         tree, text, removed = normalized
         _refuse_deep(tree, limits.max_depth)
@@ -163,7 +164,7 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
     # A line continuation outside single quotes (`OPT\<newline>IND=$X`): bash joins the
     # pieces into a name the arithmetic checks would match, so they cannot rule it out.
     if "backslash-newline" in layer.untrusted or _unproven_arithmetic(
-        tree.root_node, walker.source
+        tree.root_node, walker.source, limits.max_parse_seconds
     ):
         walker.note_untrusted(UNPROVEN_ARITHMETIC)
     if any(_holds_substitution_text(a.value) for a in layer.assignments):

@@ -84,7 +84,7 @@ def _in_quoted_heredoc(root: tree_sitter.Node, source: bytes, at: list[int]) -> 
 
 
 def _normalized(
-    tree: tree_sitter.Tree, data: bytes
+    tree: tree_sitter.Tree, data: bytes, max_parse_seconds: float
 ) -> tuple[tree_sitter.Tree, bytes, list[int]] | str | None:
     """The line with its continuations removed, as bash's reader does (#118, proposal
     0002): the tree parsed from it, the text, and where in that text each removed pair
@@ -109,7 +109,7 @@ def _normalized(
     pieces.append(data[last:])
     text = b"".join(pieces)
     removed = [i - 2 * k for k, i in enumerate(at)]
-    joined = parse_source(text)
+    joined = parse_source(text, max_parse_seconds)
     kept, unclear = _continuation_in(joined.root_node, removed, removed=True)
     heredocs = [sum(1 for n in _iter_nodes(t.root_node) if n.type == "heredoc_redirect")
                 for t in (tree, joined)]

@@ -242,15 +242,17 @@ def _display_only(words: list[tuple[str, bool]]) -> bool:
 _SHIFTED_BY_AN_ARGUMENT = ("read", "mapfile", "readarray")
 
 
-def _unproven_arithmetic(root: tree_sitter.Node, source: bytes) -> bool:
+def _unproven_arithmetic(
+    root: tree_sitter.Node, source: bytes, max_parse_seconds: float
+) -> bool:
     """``source`` is the text ``root`` was parsed from."""
     for node in _iter_nodes(root):
-        if _unproven_node(node, source):
+        if _unproven_node(node, source, max_parse_seconds):
             return True
     return False
 
 
-def _unproven_node(node: tree_sitter.Node, source: bytes) -> bool:
+def _unproven_node(node: tree_sitter.Node, source: bytes, max_parse_seconds: float) -> bool:
     kind = node.type
     if kind == "arithmetic_expansion":
         return not _pure(" ".join(_node_text(c) for c in node.named_children))
@@ -267,7 +269,8 @@ def _unproven_node(node: tree_sitter.Node, source: bytes) -> bool:
         # judge them as `test`'s (`[ $OP ]` with OP='-v a[X]').
         inner = _node_text(node)[1:].removesuffix("]")
         test = ("test " + inner).encode()
-        return _unproven_arithmetic(parse_source(test).root_node, test)
+        root = parse_source(test, max_parse_seconds).root_node
+        return _unproven_arithmetic(root, test, max_parse_seconds)
     if kind == "test_command" and _node_text(node).startswith("[[") and any(
         e in _node_text(node) for e in _WORD_EXPANSIONS
     ) and any(

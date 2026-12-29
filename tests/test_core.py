@@ -740,6 +740,43 @@ def test_expansions_the_parser_reads_or_that_run_nothing_stay_trusted(command):
     assert bashwalker.walk(command).untrusted == (), command
 
 
+@pytest.mark.parametrize("opening", ['echo "', 'echo "$a', 'echo "${a}', 'echo "$(ls)', 'echo $"', 'x="$a'])
+@pytest.mark.parametrize("blank", [" ", "  ", "\t"])
+@pytest.mark.parametrize("expansion, commands", [
+    ("$(date)", 1), ("`date`", 1), ("$((1 + 2))", 0), ("$[1]", 0), ("${x:1}", 0),
+    ("${x:-$(date)}", 1), ("${#x}", 0), ("${!A[@]}", 0),
+])
+def test_a_blank_before_an_expansion_in_double_quotes_is_no_finding(
+    opening, blank, expansion, commands
+):
+    """#203: the grammar puts the blank into the expansion's node; the walk reads it all."""
+    with_blank = bashwalker.walk(f'{opening}{blank}{expansion}"')
+    with_comma = bashwalker.walk(f'{opening},{expansion}"')
+    assert with_blank.untrusted == with_comma.untrusted == ()
+    assert len(with_blank.invocations) == len(with_comma.invocations)
+    assert sum(i.words[:1] and i.words[0].text == "date" for i in with_blank.invocations) == commands
+
+
+@pytest.mark.parametrize("opening", ['echo "', 'echo "$a', 'echo "$(ls)', '[[ "$a'])
+@pytest.mark.parametrize("expansion", [
+    "${!x}", "${x:X}", "${x:1:X}", "${A[X]}", "$((X))", "$[X]", "${!x:=y}", "${x@P}",
+    "${PS4:=x}", "${POSIXLY_CORRECT:=1}", "${BASH_XTRACEFD:=0}", "${RANDOM:=x}",
+    "${x#$(id)}", "${x/a/`id`}", "${x:-${!y}}",
+])
+def test_a_blank_before_an_expansion_hides_no_finding(opening, expansion):
+    """#203: a check that reads the node from its start would miss what follows the blank."""
+    closing = '" == b ]]' if opening.startswith("[[") else '"'
+    with_blank = bashwalker.walk(f"{opening} {expansion}{closing}").untrusted
+    with_comma = bashwalker.walk(f"{opening},{expansion}{closing}").untrusted
+    assert with_blank and set(with_blank) == set(with_comma)
+
+
+def test_a_write_after_a_blank_in_double_quotes_is_recorded():
+    walked = bashwalker.walk('echo "$a ${x:=1}"')
+    assert walked.untrusted == ()
+    assert [(a.name, a.role) for a in walked.assignments] == [("x", "default")]
+
+
 def test_rule1_quoted_text_is_trusted():
     for command in (
         "echo '?(a)' \"*(b)\" \\@\\(c\\)",

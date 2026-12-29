@@ -1061,6 +1061,17 @@ def _touch(source: bytes, end: int, start: int) -> bool:
     return end == start
 
 
+def _opening(source: bytes, node: tree_sitter.Node) -> int:
+    """Where an expansion's or a substitution's `$` or backtick is. In double quotes the
+    grammar puts the blanks before it into the node when nothing else is between it and the
+    opening quote or the expansion before it (`"$a $(id)"`, #203), so the node's own start
+    is not where it opens."""
+    start = node.start_byte
+    while start < node.end_byte and source[start] in b" \t\n\r\v\f":
+        start += 1
+    return start
+
+
 def _reads_as_written(word: Word) -> bool:
     """Whether bash reads ``word`` as its text: it is literal, or only a removed line
     continuation keeps it from being so (`ec\\<newline>ho`, #55). The word itself stays
@@ -1425,7 +1436,9 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
                 note("BASH_XTRACEFD, which can close the shell's stdin, is set")
         if node.type == "expansion":
             # `${PS4:='$(id)'}` and `${POSIXLY_CORRECT:=1}` assign the variable.
-            assigned = _DEFAULT_ASSIGNMENT.match(node.text.decode("utf-8", "replace"))
+            assigned = _DEFAULT_ASSIGNMENT.match(
+                source[_opening(source, node) : node.end_byte].decode("utf-8", "replace")
+            )
             if assigned and assigned.group(1) in CODE_VARIABLES:
                 note("a variable bash runs as code (PS4, PROMPT_COMMAND, …) is set")
             if assigned and assigned.group(1) in MODE_VARIABLES:
@@ -1468,9 +1481,9 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
         ):
             note(UNREAD_EXPANSION)  # `${x#<(id)}`
         if node.type in ("command_substitution", "arithmetic_expansion"):
-            opened.update((node.start_byte, node.end_byte - 1))
+            opened.update((_opening(source, node), node.end_byte - 1))
         if node.type == "expansion":
-            expansions.add(node.start_byte)
+            expansions.add(_opening(source, node))
         elif node.type in ("comment", "heredoc_start", "heredoc_end") or (
             node.type == "heredoc_body" and _quoted_heredoc(node)
         ):
@@ -2382,7 +2395,7 @@ def _expansion_target(source: bytes, node: tree_sitter.Node) -> str | None:
     if name is None:
         # Not a name the tree shows (`${#x}`, `${1}`, `${@}` assign nothing); one the text
         # still spells is not proven either way.
-        return INDIRECT if _MAY_ASSIGN.match(source, node.start_byte) else None
+        return INDIRECT if _MAY_ASSIGN.match(source, _opening(source, node)) else None
     if not _assigns_at(source, target.end_byte):
         return None
     if indirect:
@@ -4442,7 +4455,7 @@ def _unproven_node(node: tree_sitter.Node, source: bytes) -> bool:
         text, causes = lex_word(_node_text(index))
         return bool(causes - {"glob"}) or not _index_pure(text)  # `${a[$"1"]}`: translated
     if kind == "expansion":
-        text = _node_text(node)
+        text = source[_opening(source, node) : node.end_byte].decode("utf-8", "replace")
         assigned = _DEFAULT_ASSIGNMENT.match(text)
         if assigned and assigned.group(1) in _BASH_INTEGERS:
             return True  # `${MAILCHECK:=$1}` assigns to an integer variable
@@ -4471,10 +4484,10 @@ def _unproven_node(node: tree_sitter.Node, source: bytes) -> bool:
         )
     if kind.endswith("_redirect") and _unproven_descriptor(node, source):
         return True  # `: {a[X]}>x`: bash evaluates the element's index
-    if kind == "command_substitution" and _node_text(node).startswith("$(("):
+    if kind == "command_substitution" and source.startswith(b"$((", _opening(source, node)):
         # `$((X))` in an unquoted here-doc body parses as a substitution of a subshell
         # (tree-sitter-bash#325); bash reads it as arithmetic.
-        text = _node_text(node)
+        text = _node_text(node).lstrip()
         return not text.endswith("))") or not _pure(text[3:-2])
     if kind == "subshell" and _node_text(node).startswith("(("):
         # `time ((X))`, `! ((X))`: bash's arithmetic command, which the grammar parses as

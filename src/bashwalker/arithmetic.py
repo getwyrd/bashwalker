@@ -39,7 +39,6 @@ _BASH_INTEGERS = frozenset(
      "BASH_SUBSHELL", "OPTIND", "MAILCHECK", "HISTCMD")
 )
 _INT_CONSTANT = re.compile(r"(?<![\w$])(?:0[xX][0-9A-Fa-f]+|[0-9]+#[0-9A-Za-z@_]+|[0-9]+)(?![\w#])")
-UNPROVEN_ARITHMETIC = "arithmetic on a value the walker cannot prove is a number"
 _PURE_ARITHMETIC = re.compile(r"[\s0-9+\-*/%<>=!&|^~?:,()]*")
 _ARITHMETIC_TESTS = ("-eq", "-ne", "-lt", "-le", "-gt", "-ge")
 

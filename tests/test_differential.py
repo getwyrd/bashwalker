@@ -266,6 +266,11 @@ STDIN_LINES = [
     "for i in 1 2; do p 1; exec <f; done; p 2",
     "p 1; f() { exec <f; }; f; p 2",
     "exec <f; p 1 <<<x",
+    # Moving descriptor 0 away: bash does not put it back.
+    ": 3<&0-; p 1",
+    "{ p 1; } 3<&0-; p 2",
+    "(: 3<&0-); p 1; : 3<&0; p 2",
+    "f() { :; } 3<&0-; f; p 1",
 ]
 
 

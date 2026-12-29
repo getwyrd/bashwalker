@@ -1563,7 +1563,8 @@ class Shell:
     parent: Shell | None  # the one it takes its stdin from; None when that is a pipe
     in_function: bool = False  # a function body, which runs where it is called
     loop: int | None = None  # where the outermost loop being walked in it starts
-    # From where in the source its stdin may be another one, since an `exec` changed it.
+    # From where in the source its stdin may be another one, since an `exec` or a redirect
+    # that moves descriptor 0 changed it.
     changed_from: int | None = None
 
 
@@ -1642,10 +1643,14 @@ class Walker:
         self.spans.append((node.start_byte, node.end_byte, _may_rerun(node)))
         self.shell_of.append(ctx.shell)
         if _exec_changes_stdin(invocation):
-            # In a loop, also what is written before it, on the next pass.
-            start = node.start_byte if ctx.shell.loop is None else ctx.shell.loop
-            before = ctx.shell.changed_from
-            ctx.shell.changed_from = start if before is None else min(before, start)
+            self.stdin_changes(node, ctx)
+
+    def stdin_changes(self, node: tree_sitter.Node, ctx: Ctx) -> None:
+        """``node`` may leave the shell it runs in with another stdin."""
+        # In a loop, also what is written before it, on the next pass.
+        start = node.start_byte if ctx.shell.loop is None else ctx.shell.loop
+        before = ctx.shell.changed_from
+        ctx.shell.changed_from = start if before is None else min(before, start)
 
     def note_untrusted(self, feature: str) -> None:
         """Rule 1, for a feature only the walk can see."""
@@ -3314,7 +3319,21 @@ def _file_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]
     if words:  # an empty list would read as words no command takes (`3>&- 0<x`)
         walker.operands[id(record)] = words
     walker.layer.redirects.append(record)
+    if _moves_stdin(record):
+        # `: 3<&0-`, `{ …; } 3<&0-`: bash does not put descriptor 0 back after a builtin, a
+        # function or a compound command, so the shell's stdin stays closed.
+        walker.stdin_changes(node, ctx)
     return [record]
+
+
+def _moves_stdin(record: Redirect) -> bool:
+    """Whether a redirect may move descriptor 0 to another one (`3<&0-`, `3>&$x-`)."""
+    target = record.target
+    if record.operator not in (">&", "<&") or target is None:
+        return False
+    return re.fullmatch(r"0+-", target.text) is not None if target.literal else (
+        target.source.endswith("-")
+    )
 
 
 def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redirect]:
@@ -3718,8 +3737,8 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
     elif any(_runs_unseen_code(i) for i in layer.invocations) or any(
         s.in_function and s.changed_from is not None for s in walker.shells
     ):
-        # Code the walker does not see (`eval`, a trap, `"$cmd"`), or an `exec` in a function
-        # body, which takes effect wherever the function is called, may change the shell's
+        # Code the walker does not see (`eval`, a trap, `"$cmd"`), or an `exec` (or `3<&0-`) in a
+        # function body, which takes effect wherever the function is called, may change the shell's
         # own stdin before any command: none is proven.
         layer.invocations = [replace(i, stdin=UNKNOWN) for i in layer.invocations]
     else:
@@ -3729,8 +3748,8 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
 
 
 def _forget_changed_stdin(walker: Walker) -> None:
-    """Make the stdin of each command that may run after an `exec` changed its shell's own
-    (`exec </x; sudo tee /y`) unknown, another `exec` included (`exec </x; exec bash` runs
+    """Make the stdin of each command that may run after an `exec` or a moved descriptor 0
+    (`: 3<&0-`) changed its shell's own (`exec </x; sudo tee /y`) unknown, another `exec` included (`exec </x; exec bash` runs
     /x): what `exec` leaves is never proven, since a path is a run-time fact, a here-doc is
     shared by all that follow, and bash 5.1 and 5.2 keep the redirect of an `exec` that
     fails where 5.3 undoes it. A command's own here-doc or here-string still counts.
@@ -4211,15 +4230,20 @@ def may_rewire_stdin(invocation: Invocation) -> bool:
     """Whether ``invocation`` can change the stdin of the shell itself: ``exec`` with a
     redirect that may touch descriptor 0 (``exec 2>/dev/null`` does not, #202), ``eval`` /
     ``source`` / ``.`` / ``trap`` or a builtin with a code option (``mapfile -C``,
-    ``complete -C``/``-F``, ``bind -x``: code the walker does not see), or a command word
-    the walker cannot read. ``command`` and ``builtin`` in front are looked through.
+    ``complete -C``/``-F``, ``bind -x``: code the walker does not see), a command word the
+    walker cannot read, or any command with a redirect that moves descriptor 0 away
+    (``: 3<&0-``). ``command`` and ``builtin`` in front are looked through.
 
     ``exec COMMAND <x`` counts too: the shell goes on when the command cannot run and
     ``execfail`` is set. In a subshell the change ends with it; ``Invocation.stdin`` says
     which commands it reaches."""
     # `mapfile -C 'code'` runs code now, `complete -C`/`bind -x` on a later key or
     # completion: shell code the walker does not see, as with `eval` and `trap`.
-    return _runs_unseen_code(invocation) or _exec_changes_stdin(invocation)
+    return (
+        _runs_unseen_code(invocation)
+        or _exec_changes_stdin(invocation)
+        or any(map(_moves_stdin, invocation.redirects))
+    )
 
 
 def _exec_changes_stdin(invocation: Invocation) -> bool:

@@ -232,6 +232,71 @@ def check(text: str) -> list[str]:
     return problems
 
 
+# Lines whose commands are all `p N`, a probe that notes where its stdin comes from, or
+# `q N`, one that then fails. bash runs every probe of every line.
+STDIN_LINES = [
+    "p 1; p 2 | p 3",
+    "p 1 | p 2 | p 3 && p 4",
+    "p 1 | p 2 | q 3 || p 4 | p 5; p 6",
+    "p 1 | p 2 | { p 3 && p 4; }",
+    "{ p 1 | p 2 | p 3 && p 4; } <f",
+    "p 1 <<E | p 2 && p 3\nx\nE",
+    "p 1 <<E | p 2 | p 3 && p 4 | p 5\nx\nE",
+    "q 1 <<E || p 2 | p 3\nx\nE",
+    "p 1 <<E | p 2 | p 3 | p 4 && p 5\nx\nE",
+    "p 1 | p 2 | p 3 && p 4 | p 5 | p 6 && p 7",
+    "p 1 <<<x <<E && p 2\ny\nE",
+    "p 1 | p 2 <<E && p 3\nx\nE",
+]
+
+
+def stdin_seen_by_bash(tmp_path, text: str) -> list[tuple[str, str]]:
+    """Each probe bash ran for ``text`` and what its descriptor 0 is, `outer` for the stdin
+    the shell was given. The lines are this file's own, so no sandbox."""
+    import subprocess
+
+    probe = tmp_path / "p"
+    probe.write_text(
+        '#!/bin/sh\nprintf "%s %s\\n" "$1" "$(readlink /proc/$$/fd/0)" >>"$PROBE_LOG"\n'
+        'case $0 in */q) exit 1 ;; esac\n'
+    )
+    probe.chmod(0o755)
+    (tmp_path / "q").symlink_to(probe)
+    log = tmp_path / "log"
+    log.write_text("")
+    (tmp_path / "f").write_text("f\n")
+    (tmp_path / "outer").write_text("outer\n")
+    with open(tmp_path / "outer") as outer:
+        subprocess.run(
+            [oracle._tool("bash"), "--norc", "--noprofile", "-c", text + "\nwait"],
+            env={"PATH": f"{tmp_path}:/usr/bin:/bin", "PROBE_LOG": str(log)}, stdin=outer,
+            cwd=tmp_path, capture_output=True, timeout=10,
+        )
+    seen = [entry.split(" ", 1) for entry in log.read_text().splitlines()]
+    return [(n, "outer" if at == str(tmp_path / "outer") else at) for n, at in seen]
+
+
+@pytest.mark.parametrize("text", STDIN_LINES)
+def test_stdin_is_where_bash_reads_from(tmp_path, text):
+    walked = bashwalker.walk(text)
+    assert walked.untrusted == ()
+    kinds = {}
+    for invocation in walked.invocations:
+        words = [w.text for w in invocation.words]
+        at = next((i for i, word in enumerate(words[:-1]) if word in ("p", "q")), None)
+        if at is not None:
+            kinds[words[at + 1]] = invocation.stdin.kind
+    seen = stdin_seen_by_bash(tmp_path, text)
+    assert {name for name, _ in seen} == set(kinds)
+    for name, at in seen:
+        if kinds[name] == "terminal":
+            assert at == "outer", (text, name)
+        elif kinds[name] == "pipe":
+            assert at.startswith("pipe:"), (text, name)
+        elif kinds[name] == "literal":
+            assert at != "outer", (text, name)
+
+
 def test_tools_are_available():
     for name in ("bash", "shfmt", "bwrap"):
         oracle._tool(name)

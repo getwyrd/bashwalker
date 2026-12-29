@@ -73,7 +73,8 @@ PR number from the payload and posts a fixed comment. A change that adds an
   bash puts in the word as written, never a variable name, a substitution's command text
   or a decoded escape, nor a `/` after a part that may glob (pathname expansion may drop
   or collapse it) or a quoted pattern character an expansion's trailing `\` may
-  activate; a stdin other than `unknown` is where bash really reads from, and a literal
+  activate; a stdin other than `unknown` is where bash really reads from (a command after a
+  pipeline, `a | b | c && d`, reads the shell's own, #205), and a literal
   feed holds exactly the bytes bash sends (a here-doc body with its leading blank lines
   and indentation, #70). When the walker cannot prove a fact it reports the worst case
   (`Walk.untrusted`, a non-literal word, `unknown` stdin) or raises `ParseRefused`.

@@ -62,6 +62,7 @@ from bashwalker.checks import (
     _NAMES_MODE_VARIABLE,
     _PATTERN_ROLES,
     _changes_line_reading,
+    _is_coproc,
     _may_set_nocasematch,
     _may_write,
     _rebinds_names,
@@ -164,10 +165,15 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
         walker = Walker(data, layer, limits)
     walker.visit(tree.root_node, Ctx(stdin=TERMINAL, shell=walker.new_shell(None)), 0)
     _check_walk(tree, walker)
+    if any(map(_is_coproc, layer.invocations)):
+        # `coproc cmd` runs cmd in a subshell whose stdin and stdout are pipes to the
+        # shell; the grammar reads `coproc` as the command word and misparses
+        # `coproc NAME { …; }`, so no fact about it holds (#26).
+        walker.note_untrusted(reasons.COPROC)
     # A line continuation outside single quotes (`OPT\<newline>IND=$X`): bash joins the
     # pieces into a name the arithmetic checks would match, so they cannot rule it out.
-    if reasons.BACKSLASH_NEWLINE in layer.untrusted or _unproven_arithmetic(
-        tree.root_node, walker.source
+    if reasons.BACKSLASH_NEWLINE in layer.untrusted or walker.regrouped or _unproven_arithmetic(
+        tree.root_node, walker.source, layer.invocations
     ):
         walker.note_untrusted(reasons.UNPROVEN_ARITHMETIC)
     if any(_holds_substitution_text(a.value) for a in layer.assignments):

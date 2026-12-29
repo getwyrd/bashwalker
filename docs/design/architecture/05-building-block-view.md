@@ -11,13 +11,31 @@ tags:
 
 ## 5.1 Components
 
-The package is `src/bashwalker/`. `__init__.py` re-exports the public API, and `core.py`
-holds the walker in sections that follow the rules.
+The package is `src/bashwalker/`. `__init__.py` exports the public API. The walker is split
+into modules, each of which imports only from the ones above it in this table
+(`test_modules_import_only_from_the_ones_before_them`):
+
+| Module | Contents |
+|---|---|
+| `facts` | The fact types, `Limits`, `ParseRefused` |
+| `words` | `lex_word()`, `word_parts()` and the other scanners that read a word's text; no tree-sitter import |
+| `grammar` | The pinned grammar, `parse_source()`, the node kinds, helpers that read a node |
+| `checks` | What a command's words mean: `command_head()`, `may_rewire_stdin()`, the `set`, `shopt` and `enable` rules, which variables a builtin writes |
+| `arithmetic` | Rule 1 for run-time values in arithmetic |
+| `trust` | `untrusted_features()`, the parse-level part of Rule 1 |
+| `continuations` | Removing line continuations before the parse, and the offsets back |
+| `walker` | Rule 2: `Walker`, the handlers, redirects, `[ ]` and `[[ ]]` tests, and the stdin facts of Rule 3 |
+| `core` | `walk()` |
+
+Only what `bashwalker` exports is public. `core` also keeps the other names without a
+leading underscore importable, such as `DECLARATION_BUILTINS`, `SHELL_RUNNERS` and
+`CODE_LATER`, because callers used them when it was the only module (#184). They are not
+part of the API and may change.
 
 ```mermaid
 graph TB
     caller(["Caller"])
-    subgraph core["bashwalker.core"]
+    subgraph core["bashwalker"]
         walk["walk()<br/>size cap, then orchestration"]
         parse["parse_source()<br/>pinned grammar"]
         rule1["untrusted_features()<br/>Rule 1: grammar disagreements"]

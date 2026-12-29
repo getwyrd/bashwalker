@@ -2963,9 +2963,9 @@ def test_rule5_deep_nesting_is_refused_before_any_scan(monkeypatch, opening, clo
     n = 8100 // len(opening + closing)
     inner = "" if opening[-1] in "(\n" else "a"
     scanned = []
-    real = core.untrusted_features
+    real = core._untrusted_features
     monkeypatch.setattr(
-        core, "untrusted_features", lambda *a: scanned.append(1) or real(*a)
+        core, "_untrusted_features", lambda *a: scanned.append(1) or real(*a)
     )
     start = time.perf_counter()
     with pytest.raises(bashwalker.ParseRefused, match="nesting too deep"):

@@ -30,10 +30,10 @@ that has already run other lines, they do not hold.
   the walk has a total-work budget (``max_work`` nodes, ``max_depth`` levels).
 
 This module holds ``walk()``. The rest is in modules that import only from the ones before
-them: ``reasons``, ``facts``, ``words``, ``grammar``, ``checks``, ``arithmetic``, ``trust``,
-``continuations``, ``walker``. The public API is what ``bashwalker`` itself exports. The
-other names without a leading underscore stay importable from here, as they were when this
-was the only module, but may change.
+them: ``reasons``, ``bash_data``, ``facts``, ``words``, ``grammar``, ``checks``,
+``arithmetic``, ``trust``, ``continuations``, ``walker``. The public API is what
+``bashwalker`` itself exports. The other names without a leading underscore stay importable
+from here, as they were when this was the only module, but may change.
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ import tree_sitter
 
 from bashwalker import reasons
 from bashwalker.arithmetic import _unproven_arithmetic
-from bashwalker.checks import (
+from bashwalker.bash_data import (
     BUILTIN_PREFIXES,
     CODE_LATER,
     CODE_OPTIONS,
@@ -54,6 +54,8 @@ from bashwalker.checks import (
     MODE_VARIABLES,
     NAMEREF_BUILTINS,
     SHELL_RUNNERS,
+)
+from bashwalker.checks import (
     UNREADABLE,
     _NAMES_CODE_VARIABLE,
     _NAMES_FD_VARIABLE,

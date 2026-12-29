@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import os
 import random
+import re
+import subprocess
 import tomllib
 from collections import Counter
 from pathlib import Path
@@ -26,6 +28,7 @@ import pytest
 
 import bashwalker
 import oracle
+from bashwalker import bash_data
 
 ENABLED = os.environ.get("BASHWALKER_DIFFERENTIAL") == "1"
 LINES = int(os.environ.get("BASHWALKER_DIFFERENTIAL_LINES", "1500"))
@@ -595,3 +598,44 @@ def test_a_trailing_line_continuation_is_removed_by_bash_c():
 
 
 UNREMOVED_REASON = "backslash-newline the walker could not remove"
+
+
+# `shopt` options the walker does not know, on purpose: setting one makes the tree untrusted.
+UNLISTED_SHOPT = {
+    "array_expand_once", "bash_source_fullpath", "complete_fullquote", "login_shell",
+    "restricted_shell",
+}
+# `shopt` options the walker knows that bash 5.1 does not have; 5.2 and 5.3 have them all.
+NEW_SHOPT = {"globskipdots", "noexpand_translation", "patsub_replacement", "varredir_close"}
+
+
+def test_bash_data_matches_the_bash_that_runs():
+    """#187: what `bash_data` says about builtins, reserved words, options, `[[ ]]` operators,
+    integer variables and the largest descriptor. A new bash release shows here what to
+    look at."""
+    def run(script: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", "--norc", "--noprofile", "-c", script],
+            capture_output=True, text=True, env={"PATH": os.environ["PATH"], "LC_ALL": "C"},
+        )
+
+    def first_words(script: str) -> set[str]:
+        return {line.split()[0] for line in run(script).stdout.splitlines()}
+
+    assert first_words("compgen -b") == bash_data._BUILTINS
+    assert first_words("compgen -k") == bash_data._RESERVED_WORDS
+    assert first_words("set -o") == set().union(*bash_data._SET_NAMES_SAFE.values())
+    options, listed = first_words("shopt"), set().union(*bash_data._SHOPT_NAMES_SAFE.values())
+    assert listed - options in (set(), NEW_SHOPT)
+    unlisted = options - listed
+    assert {n for n in unlisted if not re.fullmatch(r"compat\d+", n)} <= UNLISTED_SHOPT
+    letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    unary = {f"-{c}" for c in letters if "syntax error" not in run(f"[[ -{c} x ]]").stderr}
+    assert unary == bash_data._TEST_UNARY
+    integers = first_words(
+        'for n in $(compgen -v); do case ${!n@a} in *i*) echo $n ;; esac; done'
+    )
+    assert integers and integers <= bash_data._BASH_INTEGERS
+    most = int(bash_data._MAX_DESCRIPTOR)
+    assert run(f"echo y {most + 1}>&1").stdout == f"y {most + 1}\n"
+    assert run(f"echo y {most}>&1").stdout != f"y {most}\n"

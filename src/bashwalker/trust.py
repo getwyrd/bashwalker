@@ -8,6 +8,7 @@ import tree_sitter
 
 from bashwalker import reasons
 from bashwalker.arithmetic import _pure, _word_children
+from bashwalker.bash_data import _BRACE_SUBSTITUTION_STARTS
 from bashwalker.checks import _time_reserved
 from bashwalker.grammar import (
     ERROR_KIND,
@@ -440,7 +441,7 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
                 # arithmetic. The grammar has no node for it, so the arithmetic rule, which
                 # reads nodes, does not see it (#17).
                 note(reasons.UNPROVEN_ARITHMETIC)
-            if source[i + 2 : i + 3] in (b" ", b"\t", b"\n", b"|"):
+            if source[i + 2 : i + 3].decode("latin-1") in _BRACE_SUBSTITUTION_STARTS:
                 note(reasons.BRACE_SUBSTITUTION)
             elif (
                 reasons.UNREAD_DEFAULT not in found

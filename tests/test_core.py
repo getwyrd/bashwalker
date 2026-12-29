@@ -3494,9 +3494,11 @@ def _threat_model_section(heading):
 
 def test_every_reason_is_in_the_attack_catalog():
     """#179: a reviewer finds what covers a form by its reason, in the row of its group."""
-    catalog = _threat_model_section("14.5 ")
-    named = [v for k, v in vars(reasons).items() if k.isupper()]
-    assert [reason for reason in named if reason not in catalog] == []
+    listed = set()
+    for entries in re.findall(r"\*\*Reasons?:\*\* (.*) \|$", _threat_model_section("14.5 "), re.M):
+        spans = re.findall(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)", entries)
+        listed |= {text.strip() for _, text in spans}
+    assert listed == {v for k, v in vars(reasons).items() if k.isupper()}
 
 
 def test_every_test_the_threat_map_names_exists():

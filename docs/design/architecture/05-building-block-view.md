@@ -18,6 +18,7 @@ into modules, each of which imports only from the ones above it in this table
 | Module | Contents |
 |---|---|
 | `reasons` | Why a tree is untrusted: one constant for each text in `Walk.untrusted` |
+| `bash_data` | What the walker knows about bash itself, as data: builtins, options, variables, operators, limits. The file to check when a bash release is added |
 | `facts` | The fact types, `Limits`, `ParseRefused` |
 | `words` | `lex_word()`, `word_parts()` and the other scanners that read a word's text; no tree-sitter import |
 | `grammar` | The pinned grammar, `parse_source()`, the node kinds, helpers that read a node |

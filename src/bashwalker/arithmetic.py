@@ -20,12 +20,17 @@ import re
 
 import tree_sitter
 
-from bashwalker.checks import (
+from bashwalker.bash_data import (
     DECLARATION_BUILTINS,
     NAMEREF_BUILTINS,
+    _ARITHMETIC_TESTS,
+    _BASH_INTEGERS,
+    _SHIFTED_BY_AN_ARGUMENT,
+    _VARIABLE_WRITERS,
+)
+from bashwalker.checks import (
     UNREADABLE,
     _ASSIGNMENT_WORD,
-    _VARIABLE_WRITERS,
     _destinations,
     _skip_prefixes,
     _time_reserved,
@@ -33,14 +38,8 @@ from bashwalker.checks import (
 from bashwalker.grammar import _iter_nodes, _lenient, _node_text, _opening, parse_source
 from bashwalker.words import _NAME, _is_descriptor_token, lex_word, make_word
 
-# bash's own integer variables: an assignment to one evaluates the value as arithmetic.
-_BASH_INTEGERS = frozenset(
-    ("RANDOM", "SRANDOM", "LINENO", "SECONDS", "EPOCHSECONDS", "BASHPID", "PPID", "UID", "EUID",
-     "BASH_SUBSHELL", "OPTIND", "MAILCHECK", "HISTCMD")
-)
 _INT_CONSTANT = re.compile(r"(?<![\w$])(?:0[xX][0-9A-Fa-f]+|[0-9]+#[0-9A-Za-z@_]+|[0-9]+)(?![\w#])")
 _PURE_ARITHMETIC = re.compile(r"[\s0-9+\-*/%<>=!&|^~?:,()]*")
-_ARITHMETIC_TESTS = ("-eq", "-ne", "-lt", "-le", "-gt", "-ge")
 
 # `${!x*}`, `${!x@}`, `${!a[@]}`, `${!a[*]}` list names or keys and evaluate nothing.
 _DEFAULT_ASSIGNMENT = re.compile(r"\$\{(" + _NAME + r")(?:\[[^\]]*\])?:?=")
@@ -234,11 +233,6 @@ def _display_only(words: list[tuple[str, bool]]) -> bool:
         if any(c in word[1:] for c in ("pfF" if word[0] == "-" else "p")):
             return True
     return False
-
-
-# The writers whose options take data: an argument that gives no word, or several, moves
-# the words after it. In the others only words that must be literal come before a name.
-_SHIFTED_BY_AN_ARGUMENT = ("read", "mapfile", "readarray")
 
 
 def _unproven_arithmetic(root: tree_sitter.Node, source: bytes) -> bool:

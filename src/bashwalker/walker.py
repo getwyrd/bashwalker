@@ -11,10 +11,15 @@ from dataclasses import dataclass, replace
 import tree_sitter
 
 from bashwalker import reasons
-from bashwalker.arithmetic import _ARITHMETIC_TESTS, _word_pure
-from bashwalker.checks import (
+from bashwalker.arithmetic import _word_pure
+from bashwalker.bash_data import (
     DECLARATION_BUILTINS,
     NAMEREF_BUILTINS,
+    _ARITHMETIC_TESTS,
+    _TEST_BINARY,
+    _TEST_UNARY,
+)
+from bashwalker.checks import (
     UNREADABLE,
     _ASSIGNMENT_WORD,
     _LOOPS,
@@ -510,12 +515,6 @@ def _publish(walker: Walker, pieces: list[tuple[tree_sitter.Node, str]]) -> None
         walker.layer.construct_words.append(ConstructWord(role=role, word=word))
 
 
-# What bash reads as an operator in `[[ … ]]`, by its text (bash 5.3's `test_unop`,
-# `test_binop` and `=~`). A word is one only where bash's grammar expects an operator:
-# `-foo` and `-nt` are operands in `[[ -nt ]]` and `[[ -foo -nt bar ]]` (#74).
-_TEST_UNARY = frozenset("-" + c for c in "abcdefghknoprstuvwxzGLNORS")
-_TEST_BINARY = frozenset(("-nt", "-ot", "-ef", "-eq", "-ne", "-lt", "-le", "-gt", "-ge",
-                          "==", "=", "!=", "=~"))
 # The tokens bash ends a word at in `[[ … ]]`; any other leaf is (a piece of) a word.
 _TEST_TOKENS = ("(", ")", "&&", "||", "<", ">")
 # The anonymous leaves the grammar gives that bash reads as words (`!`, the operators, and

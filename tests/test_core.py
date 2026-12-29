@@ -3318,7 +3318,7 @@ def test_a_name_with_a_letter_outside_ascii_is_not_proven(command):
 
 def test_modules_import_only_from_the_ones_before_them():
     """#184: the order of architecture §5.1, so no import cycle can grow."""
-    order = ["reasons", "facts", "words", "grammar", "checks", "arithmetic", "trust", "continuations",
+    order = ["reasons", "bash_data", "facts", "words", "grammar", "checks", "arithmetic", "trust", "continuations",
              "walker", "core", "__init__"]
     package = Path(bashwalker.__file__).parent
     assert sorted(p.stem for p in package.glob("*.py")) == sorted(order)

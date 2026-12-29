@@ -108,8 +108,10 @@ class Stdin:
     ``kind`` is one of:
 
     - ``terminal``: a command outside any function body and outside ``>(…)``, with no
-      redirect touching fd 0, first in its pipeline or standing alone;
-    - ``pipe``: a later stage of a pipeline, or the command inside ``>(…)``;
+      redirect touching fd 0, first in its pipeline or standing alone, and not after an
+      ``exec`` that may have changed the shell's stdin;
+    - ``pipe``: a later stage of a pipeline, or the command inside ``>(…)``, again not
+      after such an ``exec`` in it;
     - ``literal``: the simple command's own here-string whose word is literal (``value``
       is the word with the newline bash appends), or its own here-doc whose delimiter is
       quoted (or unquoted with no ``$``, `` ` `` or ``\\`` in its body; ``value`` is the
@@ -1553,6 +1555,18 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
 # --- Rule 2: the walk ----------------------------------------------------------------
 
 
+@dataclass(eq=False)
+class Shell:
+    """One shell environment: the shell itself, or a subshell (`( … )`, a pipeline stage,
+    a substitution, a command run with `&`), whose `exec` redirects end with it (#202)."""
+
+    parent: Shell | None  # the one it takes its stdin from; None when that is a pipe
+    in_function: bool = False  # a function body, which runs where it is called
+    loop: int | None = None  # where the outermost loop being walked in it starts
+    # From where in the source its stdin may be another one, since an `exec` changed it.
+    changed_from: int | None = None
+
+
 @dataclass(frozen=True)
 class Ctx:
     stdin: Stdin
@@ -1564,6 +1578,8 @@ class Ctx:
     # For a list or a pipeline the grammar put in a pipeline (`a | b | c && d`): the stdin
     # the outer one was given, which the commands bash runs after it read.
     after_pipeline: Stdin | None = None
+    # The shell environment the node runs in.
+    shell: Shell | None = None
 
 
 Handler = Callable[["Walker", tree_sitter.Node, Ctx, int, tuple], object]
@@ -1611,6 +1627,25 @@ class Walker:
         self.spans: list[tuple[int, int, bool]] = []
         # Command and process substitutions walked so far (each may read stdin).
         self.substitutions = 0
+        # Every shell environment, a parent before its subshells, and per invocation (in
+        # the same order) the one it runs in.
+        self.shells: list[Shell] = []
+        self.shell_of: list[Shell] = []
+
+    def new_shell(self, parent: Shell | None, in_function: bool = False) -> Shell:
+        shell = Shell(parent, in_function)
+        self.shells.append(shell)
+        return shell
+
+    def add_invocation(self, node: tree_sitter.Node, invocation: Invocation, ctx: Ctx) -> None:
+        self.layer.invocations.append(invocation)
+        self.spans.append((node.start_byte, node.end_byte, _may_rerun(node)))
+        self.shell_of.append(ctx.shell)
+        if _exec_changes_stdin(invocation):
+            # In a loop, also what is written before it, on the next pass.
+            start = node.start_byte if ctx.shell.loop is None else ctx.shell.loop
+            before = ctx.shell.changed_from
+            ctx.shell.changed_from = start if before is None else min(before, start)
 
     def note_untrusted(self, feature: str) -> None:
         """Rule 1, for a feature only the walk can see."""
@@ -1656,6 +1691,11 @@ class Walker:
             raise ParseRefused("unhandled node kind")
         key = (node.id, node.start_byte, node.end_byte)
         self.visits[key] = self.visits.get(key, 0) + 1
+        if kind in _LOOPS and ctx.shell.loop is None:
+            ctx.shell.loop = node.start_byte
+            result = handler(self, node, ctx, depth, bound)
+            ctx.shell.loop = None
+            return result
         return handler(self, node, ctx, depth, bound)
 
     # Descriptor written right before a redirect operator that the tree did not attach
@@ -1694,16 +1734,21 @@ def _children(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> 
     if bound:
         ctx = _apply_compound(walker, bound, ctx, depth)
     for child in node.named_children:
-        walker.visit(child, _async(child, ctx), depth + 1)
+        walker.visit(child, _async(walker, child, ctx), depth + 1)
 
 
-def _async(child: tree_sitter.Node, ctx: Ctx) -> Ctx:
+def _subshell(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
+    ctx = _apply_compound(walker, bound, ctx, depth)
+    _children(walker, node, replace(ctx, shell=walker.new_shell(ctx.shell)), depth)
+
+
+def _async(walker: Walker, child: tree_sitter.Node, ctx: Ctx) -> Ctx:
     """A command, pipeline or list run with `&` reads `/dev/null` without job control and
     is stopped if it reads the terminal with it: its stdin is not proven (its own
     redirects still set one)."""
     after = child.next_sibling
     if after is not None and not after.is_named and after.type == "&":
-        return replace(ctx, stdin=UNKNOWN)
+        return replace(ctx, stdin=UNKNOWN, shell=walker.new_shell(None))
     return ctx
 
 
@@ -1925,7 +1970,7 @@ def _test_command(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ())
     # As for a simple command, the words are expanded before the redirects are
     # performed: substitutions in them read the stdin the command was given.
     for child in node.named_children:
-        walker.visit(child, _async(child, ctx), depth + 1)
+        walker.visit(child, _async(walker, child, ctx), depth + 1)
     skipped: list[tuple[int, int]] = []
     spans = _bracket_words(node, skip, skipped, walker.source)
     # Cross-check: between the words (and any loose redirect taken out) there is only
@@ -1960,7 +2005,8 @@ def _test_command(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ())
             stdin = _stdin_after(record, stdin)
     if any(r.operator in INPUT_OPERATORS or r.operator == "<>" for r in loose):
         stdin = UNKNOWN  # a loose `<` inside the test reads a file the tree does not give
-    walker.layer.invocations.append(
+    walker.add_invocation(
+        node,
         Invocation(
             kind="command",
             words=tuple(words),
@@ -1969,9 +2015,9 @@ def _test_command(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ())
             stdin=stdin,
             in_function=ctx.in_function,
             time_reserved=True,
-        )
+        ),
+        ctx,
     )
-    walker.spans.append((node.start_byte, node.end_byte, _may_rerun(node)))
 
 
 # The `[[ … ]]` operators whose right-hand side is a pattern (`=~` takes a regex).
@@ -2449,18 +2495,45 @@ def _pipeline(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> 
     ctx = replace(ctx, after_pipeline=None)
     # A trailing redirect on a pipeline belongs to its last stage, as in bash.
     last = max((i for i, (c, _) in enumerate(stages) if c.type != "comment"), default=-1)
+    # Each stage runs in a subshell. Not all of a list the grammar puts here does
+    # (`a | b | c && exec <x`, `a | b <<E && exec <x` change the shell itself), so with one
+    # no stage is isolated.
+    commands = [c for c, _ in stages if c.type != "comment"]
+    own_shells = (
+        len(commands) > 1
+        and all(map(_is_one_stage, commands))
+        and not any(map(_holds_what_follows, (*commands, *bound)))
+    )
     for i, (child, is_later) in enumerate(stages):
         stage_ctx = replace(ctx, stdin=PIPE) if is_later else ctx
         if not _is_one_stage(child):
             stage_ctx = replace(stage_ctx, after_pipeline=given)
+        if own_shells:
+            parent = None if is_later else ctx.shell
+            stage_ctx = replace(stage_ctx, shell=walker.new_shell(parent))
         walker.visit(child, stage_ctx, depth + 1, bound if i == last else ())
     if bound and last < 0:
         _apply_compound(walker, bound, ctx, depth)
 
 
+def _holds_what_follows(node: tree_sitter.Node) -> bool:
+    """Whether the grammar hung commands that follow a pipeline's stage under a here-doc of
+    it (`b <<E && c`). ``node`` is the stage or one of its redirects."""
+    stack = [node]
+    while stack:
+        node = stack.pop()
+        if node.type == "heredoc_redirect" and any(
+            node.field_name_for_child(i) == "right" or child.type == "pipeline"
+            for i, child in enumerate(node.children)
+        ):
+            return True
+        if node.type in ("redirected_statement", "negated_command", "command", *REDIRECT_KINDS):
+            stack.extend(node.named_children)
+    return False
+
+
 def _is_one_stage(node: tree_sitter.Node | None) -> bool:
-    """Whether what the grammar put in a pipeline as a stage is one command, not a list or
-    a pipeline (`a | b | c && d`, `a | b && c 2>x | d`)."""
+    """Whether a pipeline's stage is one command, not a list or a pipeline."""
     while node is not None and node.type in ("redirected_statement", "negated_command"):
         if node.type == "negated_command":
             node = next(iter(node.named_children), None)
@@ -2489,7 +2562,7 @@ def _list(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None
     for child in node.named_children:
         inner = first if parts and child == parts[0] else rest
         last = bool(parts) and child == parts[-1]
-        walker.visit(child, _async(child, inner), depth + 1, bound if last else ())
+        walker.visit(child, _async(walker, child, inner), depth + 1, bound if last else ())
 
 
 def _negated(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
@@ -2893,7 +2966,8 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
                 walker.note_untrusted("unset operand with a subscript bash evaluates")
 
     stdin = redirect_stdin
-    walker.layer.invocations.append(
+    walker.add_invocation(
+        node,
         Invocation(
             kind=kind,
             words=tuple(words),
@@ -2902,9 +2976,9 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
             stdin=stdin,
             in_function=ctx.in_function,
             time_reserved=_time_reserved(node),
-        )
+        ),
+        ctx,
     )
-    walker.spans.append((node.start_byte, node.end_byte, _may_rerun(node)))
 
 
 _DECLARED = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?\+?=(.*)", re.S)
@@ -3009,7 +3083,8 @@ def _function(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> 
     end = body.start_byte if body is not None else node.end_byte
     shown = re.sub(r"\s*\(\s*\)\s*$", "", walker.span(start, end).strip())
     walker.layer.functions.append(shown)
-    inner = replace(ctx, stdin=UNKNOWN, in_function=True, role=None)
+    shell = walker.new_shell(None, in_function=True)
+    inner = replace(ctx, stdin=UNKNOWN, in_function=True, role=None, shell=shell)
     redirects = [c for c in node.named_children if c.type in REDIRECT_KINDS]
     for child in node.named_children:
         if child.type in REDIRECT_KINDS:
@@ -3024,7 +3099,9 @@ def _function(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> 
 
 def _command_substitution(walker: Walker, node, ctx, depth, bound=()) -> None:
     walker.substitutions += 1
-    _children(walker, node, replace(ctx, role=None, stdin=_unshared(ctx.stdin)), depth, bound)
+    shell = walker.new_shell(ctx.shell)
+    inner = replace(ctx, role=None, stdin=_unshared(ctx.stdin), shell=shell)
+    _children(walker, node, inner, depth, bound)
 
 
 def _unshared(stdin: Stdin) -> Stdin:
@@ -3038,7 +3115,13 @@ def _process_substitution(walker: Walker, node, ctx, depth, bound=()) -> None:
     opener = node.children[0].type if node.child_count else ""
     if opener != ">(":
         walker.substitutions += 1  # `>(…)` reads a pipe, not the shell's stdin
-    inner = replace(ctx, role=None, stdin=PIPE if opener == ">(" else _unshared(ctx.stdin))
+    piped = opener == ">("
+    inner = replace(
+        ctx,
+        role=None,
+        stdin=PIPE if piped else _unshared(ctx.stdin),
+        shell=walker.new_shell(None if piped else ctx.shell),
+    )
     _children(walker, node, inner, depth, bound)
 
 
@@ -3356,6 +3439,7 @@ HANDLERS: dict[str, Handler] = {kind: _children for kind in named_kinds()}
 HANDLERS.update(
     {
         ERROR_KIND: _error,
+        "subshell": _subshell,
         "pipeline": _pipeline,
         "list": _list,
         "negated_command": _negated,
@@ -3551,7 +3635,7 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
             found += (UNREMOVED,)
         layer = Walk(untrusted=found)
         walker = Walker(data, layer, limits)
-    walker.visit(tree.root_node, Ctx(stdin=TERMINAL), 0)
+    walker.visit(tree.root_node, Ctx(stdin=TERMINAL, shell=walker.new_shell(None)), 0)
     _check_walk(tree, walker)
     # A line continuation outside single quotes (`OPT\<newline>IND=$X`): bash joins the
     # pieces into a name the arithmetic checks would match, so they cannot rule it out.
@@ -3631,14 +3715,42 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
     if layer.untrusted:
         # No stdin fact from a tree the walker does not trust.
         layer.invocations = [replace(i, stdin=UNKNOWN) for i in layer.invocations]
-    elif any(may_rewire_stdin(i) for i in layer.invocations):
-        # A command that can change the shell's own stdin (`exec </x; sudo tee /y`) makes
-        # every command's stdin unproven: any of them may run after it, in source order or
-        # on a later loop pass, another rewiring command included (`exec </x; exec bash`
-        # runs /x).
+    elif any(_runs_unseen_code(i) for i in layer.invocations) or any(
+        s.in_function and s.changed_from is not None for s in walker.shells
+    ):
+        # Code the walker does not see (`eval`, a trap, `"$cmd"`), or an `exec` in a function
+        # body, which takes effect wherever the function is called, may change the shell's
+        # own stdin before any command: none is proven.
         layer.invocations = [replace(i, stdin=UNKNOWN) for i in layer.invocations]
+    else:
+        _forget_changed_stdin(walker)
     layer.work = walker.work
     return layer
+
+
+def _forget_changed_stdin(walker: Walker) -> None:
+    """Make the stdin of each command that may run after an `exec` changed its shell's own
+    (`exec </x; sudo tee /y`) unknown, another `exec` included (`exec </x; exec bash` runs
+    /x): what `exec` leaves is never proven, since a path is a run-time fact, a here-doc is
+    shared by all that follow, and bash 5.1 and 5.2 keep the redirect of an `exec` that
+    fails where 5.3 undoes it. A command's own here-doc or here-string still counts.
+
+    Judged by source position, not by the order of the walk, which visits what the grammar
+    hangs under a here-doc before the command it follows (`exec <<E && cat`)."""
+    changed: dict[int, int | None] = {}  # by shell: from where its stdin may be another
+    for shell in walker.shells:  # a parent comes before its subshells
+        inherited = None if shell.parent is None else changed[id(shell.parent)]
+        starts = [at for at in (shell.changed_from, inherited) if at is not None]
+        changed[id(shell)] = min(starts, default=None)
+    invocations = walker.layer.invocations
+    for k, (invocation, shell) in enumerate(zip(invocations, walker.shell_of, strict=True)):
+        start = changed[id(shell)]
+        if (
+            start is not None
+            and start < walker.spans[k][0]
+            and invocation.stdin.kind in ("terminal", "pipe")
+        ):
+            invocations[k] = replace(invocation, stdin=UNKNOWN)
 
 
 DECLARATION_BUILTINS = ("declare", "typeset", "local", "export", "readonly")
@@ -4046,7 +4158,8 @@ def _shopt_changes_reading(args: list[Word]) -> bool:
     return False
 
 
-_RERUNS = ("while_statement", "for_statement", "c_style_for_statement", "function_definition")
+_LOOPS = ("while_statement", "for_statement", "c_style_for_statement")
+_RERUNS = (*_LOOPS, "function_definition")
 
 
 def _may_rerun(node) -> bool:
@@ -4095,19 +4208,30 @@ def _runs_unseen_code(invocation: Invocation) -> bool:
 
 
 def may_rewire_stdin(invocation: Invocation) -> bool:
-    """Whether ``invocation`` can change the stdin of the shell itself: ``exec`` with
-    any redirect, ``eval`` / ``source`` / ``.`` / ``trap`` or a builtin with a code option
-    (``mapfile -C``, ``complete -C``/``-F``, ``bind -x``: code the walker does not see),
-    or a command word the walker cannot read. ``command`` and ``builtin`` in front are
-    looked through."""
-    head = command_head(invocation)
-    if head is None:
-        return False  # no command word: a redirect alone applies to nothing
+    """Whether ``invocation`` can change the stdin of the shell itself: ``exec`` with a
+    redirect that may touch descriptor 0 (``exec 2>/dev/null`` does not, #202), ``eval`` /
+    ``source`` / ``.`` / ``trap`` or a builtin with a code option (``mapfile -C``,
+    ``complete -C``/``-F``, ``bind -x``: code the walker does not see), or a command word
+    the walker cannot read. ``command`` and ``builtin`` in front are looked through.
+
+    ``exec COMMAND <x`` counts too: the shell goes on when the command cannot run and
+    ``execfail`` is set. In a subshell the change ends with it; ``Invocation.stdin`` says
+    which commands it reaches."""
     # `mapfile -C 'code'` runs code now, `complete -C`/`bind -x` on a later key or
     # completion: shell code the walker does not see, as with `eval` and `trap`.
-    if _runs_unseen_code(invocation):
-        return True
-    return head.text == "exec" and bool(invocation.redirects)
+    return _runs_unseen_code(invocation) or _exec_changes_stdin(invocation)
+
+
+def _exec_changes_stdin(invocation: Invocation) -> bool:
+    """Whether ``invocation`` is an ``exec`` with a redirect after which the shell's stdin
+    may be another one. Its options and operands are not judged: whether bash keeps the
+    redirects of one it rejects or cannot run depends on the version."""
+    if not invocation.redirects:
+        return False
+    head = command_head(invocation)
+    if head is None or head.text != "exec":
+        return False
+    return any(_stdin_after(r, TERMINAL) is not TERMINAL for r in invocation.redirects)
 
 
 # --- Rule 1: run-time values in arithmetic -------------------------------------------

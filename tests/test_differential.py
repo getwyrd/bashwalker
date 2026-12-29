@@ -247,6 +247,25 @@ STDIN_LINES = [
     "p 1 | p 2 | p 3 && p 4 | p 5 | p 6 && p 7",
     "p 1 <<<x <<E && p 2\ny\nE",
     "p 1 | p 2 <<E && p 3\nx\nE",
+    # What `exec` changes (#202).
+    "p 1 | exec p 2 2>/dev/null",
+    "p 1 | { exec -a n </dev/null; p 2; }; p 3",
+    "exec <f; p 1; p 2 | p 3",
+    "exec 2>/dev/null; p 1; p 2 | p 3",
+    "exec 3<&0 4<f; p 1; exec 0<&4; p 2; exec 0<&3; p 3",
+    "exec 3<&0-; p 1",
+    "exec -z <f; p 1",
+    "shopt -s execfail; exec nosuch <f; p 1",
+    "(exec <f; p 1); p 2; exec <f & p 3; exec <f | p 4; p 5 \"$(exec <f; p 6)\"; p 7",
+    "p 1 | p 2 | p 3 && exec <f\np 4",
+    "p 1 <<E | p 2 && exec <f\nx\nE\np 3",
+    "p 1 | p 2 <<E && exec <f\nx\nE\np 3",
+    "p 1 | p 2 <<E | q 3 || exec <f\nx\nE\np 4",
+    "exec <<E && p 1\nx\nE\np 2",
+    "{ exec <f; } 3<<E && p 1\nx\nE",
+    "for i in 1 2; do p 1; exec <f; done; p 2",
+    "p 1; f() { exec <f; }; f; p 2",
+    "exec <f; p 1 <<<x",
 ]
 
 

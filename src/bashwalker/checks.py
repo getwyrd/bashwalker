@@ -16,6 +16,7 @@ from bashwalker.bash_data import (
     CODE_VARIABLES,
     FD_VARIABLES,
     MODE_VARIABLES,
+    NAMEREF_BUILTINS,
     SHELL_RUNNERS,
     _BUILTINS,
     _COMMAND_KEYWORDS,
@@ -185,6 +186,25 @@ def _time_reserved(node: tree_sitter.Node) -> bool:
     return True
 
 
+def _displays_only(keyword: str, operands: list[Word]) -> bool:
+    """``declare``/``typeset``/``local`` with ``-p``, ``-f`` or ``-F`` display and assign
+    nothing. An option the walker cannot read may assign, or end the options
+    (``declare -"$x" -p …`` may be ``-- -p``), so it does not count."""
+    if keyword not in NAMEREF_BUILTINS:
+        return False
+    for word in operands:
+        if not _reads_as_written(word):  # `-p\<newline>x` is `-px` (#55)
+            return False
+        if word.text == "--" or not word.text.startswith(("-", "+")):
+            return False  # options end here (`declare PATH=/x -p` assigns)
+        # `-p`, `-f`, `-F` and `+p` display; `+f`/`+F` only turn an attribute off and
+        # still assign.
+        letters = "pfF" if word.text[0] == "-" else "p"
+        if any(c in word.text[1:] for c in letters):
+            return True
+    return False
+
+
 def _reserved_command(invocation: Invocation) -> bool:
     """Whether the command word, after a reserved `time` and its options, is a reserved
     word of bash. It must be unquoted, with no assignment or redirect before it."""
@@ -198,6 +218,24 @@ def _reserved_command(invocation: Invocation) -> bool:
         if i < len(words) and words[i].source == "--":
             i += 1
     return i < len(words) and words[i].source in _COMMAND_KEYWORDS
+
+
+def _is_coproc(invocation: Invocation) -> bool:
+    """Whether bash reads this command as a coprocess: `coproc` is a reserved word only
+    unquoted and first, with nothing before it (an assignment or a redirect makes it the
+    command named `coproc`), or after a reserved `time` and its options."""
+    if invocation.kind != "command" or not invocation.time_reserved:
+        return False
+    words, i = [w.source.replace("\\\n", "") for w in invocation.words], 0
+    # Every reserved `time` and its options, and every `!` the grammar left as a word
+    # (`time ! coproc …`, `! ! coproc …`); an option other than `-p` is skipped too, which
+    # fails closed.
+    while words[i : i + 1] in (["time"], ["!"]):
+        reserved = words[i]
+        i += 1
+        while reserved == "time" and i < len(words) and words[i].startswith("-"):
+            i += 1
+    return words[i : i + 1] == ["coproc"]
 
 
 def _skip_prefixes(words: list[Word], time_reserved: bool = True) -> int | None:

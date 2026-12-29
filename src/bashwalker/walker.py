@@ -12,11 +12,12 @@ from dataclasses import dataclass, replace
 import tree_sitter
 
 from bashwalker import reasons
-from bashwalker.arithmetic import _word_pure
+from bashwalker.arithmetic import _DECLARED_NAME, _word_pure
 from bashwalker.bash_data import (
     DECLARATION_BUILTINS,
     NAMEREF_BUILTINS,
     _ARITHMETIC_TESTS,
+    _BASH_INTEGERS,
     _TEST_BINARY,
     _TEST_UNARY,
 )
@@ -27,6 +28,7 @@ from bashwalker.checks import (
     _MAY_BE_ASSIGNMENT,
     _assigns_after_time,
     _builtin_head,
+    _displays_only,
     _exec_changes_stdin,
     _may_rerun,
     _moves_stdin,
@@ -182,6 +184,9 @@ class Walker:
         # Every shell environment, a parent before its subshells, and per invocation (in
         # the same order) the one it runs in.
         self.shells: list[Shell] = []
+        # Whether a command's words were put together from places where the grammar reads
+        # another command: arithmetic in it is then not proven (`_unproven_arithmetic`).
+        self.regrouped = False
         self.shell_of: list[Shell] = []
 
     def new_shell(self, parent: Shell | None, in_function: bool = False) -> Shell:
@@ -1211,6 +1216,11 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
                         rebuilt.extend(layer[lo:hi])  # what its substitutions write
                 continue
             whole = len(pieces) == 1 and pieces[0].type == "variable_assignment"
+            if any(
+                text in _BASH_INTEGERS or not _DECLARED_NAME.fullmatch(text)
+                for text in map(walker.read, pieces[1:])
+            ):
+                walker.regrouped = True  # `declare A[1]=(x)y}`, `export A=$(x)\=`
             nested: list[Assignment] = []
             for piece in pieces:
                 if piece.id in slice_of:
@@ -1287,6 +1297,12 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
         not_declaring = (
             _reads_as_written(joined_word) and joined_word.text != walker.read(keyword)
         )
+    if recovered and kind == "command":
+        # `command >/dev/null let X`, `</x let X`: the command word is under the redirect.
+        before = [make_word(walker.written_span(*g)) for g in groups]
+        at = _skip_prefixes(before, _time_reserved(node))
+        if at is None or at >= len(before):
+            walker.regrouped = True
     groups.extend(recovered)
     groups.sort()
     for start, end in groups:
@@ -1322,7 +1338,9 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
     if kind == "command" and _skip_prefixes(words, _time_reserved(node)) == UNREADABLE:
         walker.note_untrusted(reasons.PREFIX_OPTION)
     declarer = 0 if kind == "declaration" and not not_declaring else head
-    display_only = declarer is not None and _displays_only(words, declarer)
+    display_only = declarer is not None and _displays_only(
+        words[declarer].text, words[declarer + 1 :]
+    )
     if not_declaring:
         # `export\<newline>foo A=1` runs `exportfoo`: the operands assign nothing.
         dropped = {id(a) for a in assignments if a.role == "declaration"}
@@ -1409,24 +1427,6 @@ def _declared(source: str) -> tuple[Assignment | None, bool]:
     if _reads_as_written(word):  # `-\<newline>x` is the option `-x` (#55)
         return None, False
     return Assignment(name="", value=None, role="declaration"), False
-
-
-def _displays_only(words: list[Word], declarer: int) -> bool:
-    """``declare``/``typeset``/``local`` with ``-p``, ``-f`` or ``-F`` display and assign
-    nothing. An option the walker cannot read may assign, so it does not count."""
-    if words[declarer].text not in NAMEREF_BUILTINS:
-        return False
-    for word in words[declarer + 1 :]:
-        if not _reads_as_written(word):  # `-p\<newline>x` is `-px` (#55)
-            return False
-        if word.text == "--" or not word.text.startswith(("-", "+")):
-            return False  # options end here (`declare PATH=/x -p` assigns)
-        # `-p`, `-f`, `-F` and `+p` display; `+f`/`+F` only turn an attribute off and
-        # still assign.
-        letters = "pfF" if word.text[0] == "-" else "p"
-        if any(c in word.text[1:] for c in letters):
-            return True
-    return False
 
 
 def _rejoined_operand(walker: Walker, pieces: list, first: Assignment | None):

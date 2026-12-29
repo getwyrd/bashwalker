@@ -21,7 +21,7 @@ import tree_sitter
 import tree_sitter_bash
 
 import bashwalker
-from bashwalker import continuations, core, grammar, reasons, walker
+from bashwalker import arithmetic, continuations, core, grammar, reasons, walker
 
 # Rule 1: one input per feature tree-sitter-bash reads differently from bash.
 UNTRUSTED = {
@@ -3467,3 +3467,28 @@ def test_a_continuation_stays_in_what_is_shown_and_not_in_what_is_read():
     # A continuation in single quotes stays text, so the whole line is walked as written.
     walk = bashwalker.walk(f"A=(x)y B[\"1{c}2\"]=1 printf 'a{c}b'")
     assert [w.text for w in walk.invocations[0].words] == ["printf", f"a{c}b"]
+
+
+def test_the_command_checks_read_the_words_the_walk_reports(monkeypatch):
+    """#190: one reading of each command. A `[ … ]` test is not parsed a second time."""
+    assert bashwalker.walk("unset A >/dev/null 'b[$(id)]'").untrusted
+    # Words under a redirect that hold the command itself stay unproven.
+    for line in ("command >/dev/null let X", "command >/dev/null printf ok"):
+        assert reasons.UNPROVEN_ARITHMETIC in bashwalker.walk(line).untrusted, line
+    # So does an operand the grammar left in pieces it cannot name.
+    for line in ("declare A[1]=(x)y}", "declare A[1]=(x)OPTIND", "export A=$(x)\\=1"):
+        assert reasons.UNPROVEN_ARITHMETIC in bashwalker.walk(line).untrusted, line
+    for line in ("co\\\nproc echo hi", "ti\\\nme coproc echo hi"):
+        assert reasons.COPROC in bashwalker.walk(line).untrusted, line
+    # The second reading took these for something else. bash 5.1-5.3 take `{fd}` for the
+    # redirect's descriptor, and run a command named `[[`, which evaluates nothing.
+    assert bashwalker.walk("export >/dev/null A=1 {fd}>>f").untrusted == ()
+    assert bashwalker.walk("time [\\[ -v a[X] ]]").untrusted == ()
+
+    parses = []
+    parse = core.parse_source
+    for module in (core, continuations, arithmetic):
+        if hasattr(module, "parse_source"):
+            monkeypatch.setattr(module, "parse_source", lambda b: parses.append(b) or parse(b))
+    assert bashwalker.walk("; ".join(["[ a ]"] * 100)).untrusted == ()
+    assert len(parses) == 1

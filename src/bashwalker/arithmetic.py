@@ -17,6 +17,7 @@ walker cannot read, and any indirect `${!name}` make the tree untrusted.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
 import tree_sitter
 
@@ -32,18 +33,12 @@ from bashwalker.checks import (
     UNREADABLE,
     _ASSIGNMENT_WORD,
     _destinations,
+    _displays_only,
     _skip_prefixes,
-    _time_reserved,
 )
-from bashwalker.grammar import (
-    _iter_nodes,
-    _join_touching,
-    _lenient,
-    _node_text,
-    _opening,
-    parse_source,
-)
-from bashwalker.words import _NAME, _is_descriptor_token, lex_word, make_word
+from bashwalker.facts import Invocation, Word
+from bashwalker.grammar import _iter_nodes, _join_touching, _lenient, _node_text, _opening
+from bashwalker.words import _NAME, lex_word, make_word
 
 _INT_CONSTANT = re.compile(r"(?<![\w$])(?:0[xX][0-9A-Fa-f]+|[0-9]+#[0-9A-Za-z@_]+|[0-9]+)(?![\w#])")
 _PURE_ARITHMETIC = re.compile(r"[\s0-9+\-*/%<>=!&|^~?:,()]*")
@@ -78,33 +73,20 @@ def _word_pure(source: str) -> bool:
     return _pure(text)
 
 
-def _name_words(node: tree_sitter.Node) -> list[tuple[int, str, bool, str]]:
-    """A command's words with pieces that touch joined (`a[X]` parses as `a` and `[X]`),
-    each with the index (in ``_word_children``) of its first piece, and literal when bash
-    expands nothing in it but its brackets: an element name like `a[0]` is a name, not a
-    glob. The source as written comes last."""
-    groups: list[tuple[int, str]] = []
-    first = 0
-    for word in _join_touching(_word_children(node)):
-        groups.append((first, "".join(map(_node_text, word))))
-        first += len(word)
-    result = []
-    for first, source in groups:
-        text, causes = lex_word(source)
-        # A glob is a literal name only as one element `name[…]`, which can only expand to
-        # a name without brackets; `a*` may expand to a file named `a[$(id)]`.
-        literal = not causes or (causes == {"glob"} and bool(_ELEMENT_FORM.fullmatch(text)))
-        result.append((first, text, literal, source))
-    return result
-
-
 _ELEMENT_FORM = re.compile(_NAME + r"\[[^\[\]*?]*\]")
 
 
-def _operands(node: tree_sitter.Node, head: int) -> list[tuple[str, bool, str]]:
-    """The words after the command word (``_word_children`` index ``head``), with element
-    names joined and judged as names (``_name_words``), each with its source."""
-    return [(text, literal, source) for first, text, literal, source in _name_words(node) if first > head]
+def _names(words: Iterable[Word]) -> list[tuple[str, bool, str]]:
+    """Each word as (text, literal, source), literal when bash expands nothing in it but its
+    brackets: an element name like `a[0]` is a name, not a glob. Only one element `name[…]`
+    can expand to nothing but a name without brackets; `a*` may expand to a file named
+    `a[$(id)]`."""
+    return [
+        (w.text, w.literal or (
+            bool(_ELEMENT_FORM.fullmatch(w.text)) and lex_word(w.source)[1] == {"glob"}
+        ), w.source)
+        for w in words
+    ]
 
 
 def _unproven_compound_keys(array: tree_sitter.Node) -> bool:
@@ -169,74 +151,15 @@ def _in_double_bracket(node: tree_sitter.Node) -> bool:
     return current is not None and bool(current.children) and current.children[0].type == "[["
 
 
-def _lexed(node: tree_sitter.Node) -> list[tuple[str, bool]]:
-    """A command's words (not its redirects or prefix assignments) after quote removal,
-    each with whether it is literal."""
-    out = []
-    for child in _word_children(node):
-        text, causes = lex_word(_node_text(child))
-        out.append((text, not causes))
-    return out
-
-
-def _word_children(node: tree_sitter.Node) -> list[tree_sitter.Node]:
-    """The children of a command or declaration that are its words: not redirects, not a
-    redirect's `{fd}`, not prefix assignments (`x=1 cmd`)."""
-    return [
-        child
-        for child in node.named_children
-        if not child.type.endswith("_redirect")
-        and child.type != "ERROR"  # a mis-parsed piece is no word (the tree is untrusted)
-        and not _redirect_descriptor(child, node)
-        and not (child.type == "variable_assignment" and node.type == "command")
-    ]
-
-
-def _redirect_descriptor(child: tree_sitter.Node, node: tree_sitter.Node) -> bool:
-    """Whether ``child`` is the `{fd}` or number of a redirect written right after it,
-    which the grammar leaves as a word (`unset B {fd}>x`, `declare -a {fd}>x`)."""
-    if not _is_descriptor_token(_node_text(child)):
-        return False  # before the climb, which costs a step per level
-    # The redirect may hang on a statement further out (`x || unset B {fd}>x`): take the
-    # next node at any level; it must start exactly where the token ends.
-    after, current = child.next_sibling, node
-    while after is None and current is not None:
-        after, current = current.next_sibling, current.parent
-    return (
-        after is not None
-        and after.type.endswith("_redirect")
-        and after.start_byte == child.end_byte
+def _unproven_arithmetic(
+    root: tree_sitter.Node, source: bytes, invocations: Iterable[Invocation]
+) -> bool:
+    """``source`` is the text ``root`` was parsed from, ``invocations`` the commands the
+    walk read from it. What a command's words mean is judged on those, so that no check
+    reads another command than the walk reports (#190); the rest is judged on the tree."""
+    return any(_unproven_node(node, source) for node in _iter_nodes(root)) or any(
+        map(_unproven_command, invocations)
     )
-
-
-def _lexed_head(node: tree_sitter.Node) -> int | None:
-    """``_skip_prefixes`` for a command node's words (as ``_lexed`` lists them): the index
-    of the word that runs, None when nothing runs (no word, or `command -v`/`-V`),
-    ``UNREADABLE`` when a prefix option cannot be read."""
-    words = [make_word(_node_text(c)) for c in _word_children(node)]
-    i = _skip_prefixes(words, _time_reserved(node))
-    if i is None or i == UNREADABLE:
-        return i
-    return i if i < len(words) else None
-
-
-def _display_only(words: list[tuple[str, bool]]) -> bool:
-    """`declare -p`, `-f`, `-F` or `+p` before any operand: displays, writes nothing. A
-    word the walker cannot read ends the options (`declare -"$x" -p …` may be `-- -p`)."""
-    for word, literal in words:
-        if not literal or word == "--" or not word.startswith(("-", "+")):
-            return False
-        if any(c in word[1:] for c in ("pfF" if word[0] == "-" else "p")):
-            return True
-    return False
-
-
-def _unproven_arithmetic(root: tree_sitter.Node, source: bytes) -> bool:
-    """``source`` is the text ``root`` was parsed from."""
-    for node in _iter_nodes(root):
-        if _unproven_node(node, source):
-            return True
-    return False
 
 
 def _unproven_node(node: tree_sitter.Node, source: bytes) -> bool:
@@ -251,12 +174,6 @@ def _unproven_node(node: tree_sitter.Node, source: bytes) -> bool:
             for field_name in ("initializer", "condition", "update")
             for part in node.children_by_field_name(field_name)
         )
-    if kind == "test_command" and not _node_text(node).startswith("[["):
-        # `[ … ]` is the `test` builtin, whose words the grammar parses as an expression:
-        # judge them as `test`'s (`[ $OP ]` with OP='-v a[X]').
-        inner = _node_text(node)[1:].removesuffix("]")
-        test = ("test " + inner).encode()
-        return _unproven_arithmetic(parse_source(test).root_node, test)
     if kind == "test_command" and _node_text(node).startswith("[[") and any(
         e in _node_text(node) for e in _WORD_EXPANSIONS
     ) and any(
@@ -305,17 +222,6 @@ def _unproven_node(node: tree_sitter.Node, source: bytes) -> bool:
     if kind == "for_statement":
         variable = node.child_by_field_name("variable")
         return variable is not None and _node_text(variable) in _BASH_INTEGERS
-    if kind == "declaration_command":
-        keyword = _node_text(node.children[0]) if node.children else ""
-        sources = [_node_text(c) for c in _word_children(node)]
-        words = [(t, lit, src) for (t, lit), src in zip(_lexed(node), sources)]
-        return _unproven_declaration(keyword, words + _words_after_redirect(node))
-    if kind == "unset_command":
-        return any(
-            not literal or not all(_index_pure(i) for i in _element_indexes(text))
-            for text, literal in [(t, lit) for _, t, lit, _ in _name_words(node)]
-            + [(t, lit) for t, lit, _ in _words_after_redirect(node)]
-        )
     if kind.endswith("_redirect") and _unproven_descriptor(node, source):
         return True  # `: {a[X]}>x`: bash evaluates the element's index
     if kind == "command_substitution" and source.startswith(b"$((", _opening(source, node)):
@@ -328,72 +234,91 @@ def _unproven_node(node: tree_sitter.Node, source: bytes) -> bool:
         # nested subshells after a reserved word.
         text = _node_text(node)
         return not text.endswith("))") or not _pure(text[2:-2])
-    if kind == "command":
-        lexed, i = _lexed(node), _lexed_head(node)
-        if i == UNREADABLE:
-            return True  # `command -"$opt" let X`: the command after it may be any
-        sources = [_node_text(c) for c in _word_children(node)]
-        if "coproc" in (sources[:1] + sources[i : i + 1] if i is not None else sources[:1]):
-            return True  # `coproc let X`, `time coproc let X`: the walker does not look into coproc
-        if "[[" in sources:
-            # `time [[ X -eq 0 ]]`, `time [[ -v a[X] ]]`: the grammar parses `[[` as a word
-            # here and may split the conditional at `&&`, so it cannot be read.
-            return True
-        # Words before the command that are assignments (`time RANDOM=$X`): bash makes
-        # them, so they are judged as declarations are.
-        assigned = [
-            (text, literal, source)
-            for (text, literal), source in zip(lexed[: len(lexed) if i is None else i], sources)
-            if _ASSIGNMENT_WORD.match(source)
-        ]
-        if assigned and _unproven_declaration("export", assigned):
-            return True
-        extra = _words_after_redirect(node)
-        if i is None:
-            return bool(extra)  # `command >/dev/null let X`: the command is under the redirect
-        head = lexed[i][0]
-        # A non-literal command word (`"$cmd" X`) may be any command, `eval` and `let`
-        # included: like `eval`, it is opaque to the walker, and callers treat it so
-        # (`may_rewire_stdin` is true for it).
-        operands = _operands(node, i) + extra
-        if head in DECLARATION_BUILTINS:
-            return _unproven_declaration(head, operands)
-        rest = [(text, literal) for text, literal, _ in operands]
-        if head == "let":
-            return any(not _word_pure(source) for _, _, source in operands)
-        if head == "unset":
-            return any(
-                not literal or not all(_index_pure(i) for i in _element_indexes(text))
-                for text, literal in rest
-            )
-        if head in ("test", "["):
-            if any(_may_split(source) and not literal for _, literal, source in operands):
-                return True  # `test $OP`, `test "$@"`, `test {-v,a[X]}`, `test *`
-            for k, (word, literal) in enumerate(rest[:-1]):
-                if word == "-v" or not literal:  # `test "$op" 'a[X]'`: $op may be -v
-                    target, literal = rest[k + 1]
-                    if not literal or not all(_index_pure(i) for i in _element_indexes(target)):
-                        return True  # `test -v "$name"`, `test -v 'a[x]'`
-            return False
-        if head in _VARIABLE_WRITERS:
-            if head in _SHIFTED_BY_AN_ARGUMENT and any(
-                not literal and _may_split(source) for _, literal, source in operands
-            ):
-                # `read -p $x -p 'a[X]'`: when `$x` is empty the second `-p` is the prompt
-                # and `a[X]` is the name, whose index bash evaluates (#168).
-                return True
-            names, dynamic = _destinations(head, rest)
-            if dynamic:
-                return True  # `read "$1"`: may name an element or an integer variable
-            return any(
-                # `wait -p OPTIND` unsets the variable first, which removes its integer
-                # attribute, then stores the process ID as text (#16). An index is still
-                # evaluated (`wait -p 'a[X]'`).
-                (head != "wait" and name.split("[", 1)[0] in _BASH_INTEGERS)
-                or not all(_index_pure(i) for i in _element_indexes(name))
-                for name in names
-            )
     return False
+
+
+def _indexes_unproven(names: Iterable[tuple[str, bool, str]]) -> bool:
+    """Whether a name, whose array index bash evaluates, cannot be read or has an index that
+    is not literal numbers."""
+    return any(
+        not literal or not all(map(_index_pure, _element_indexes(text)))
+        for text, literal, _ in names
+    )
+
+
+def _unproven_command(invocation: Invocation) -> bool:
+    """Whether bash may evaluate arithmetic the walker cannot prove in a command's words."""
+    words = invocation.words
+    if invocation.kind != "command":
+        # The keyword, and any piece the grammar ran on into it (`export"$x"`).
+        keywords = (*DECLARATION_BUILTINS, *_UNSET)
+        keyword = next(k for k in keywords if words[0].source.startswith(k))
+        joined = words[0].source[len(keyword) :]
+        operands = ([make_word(joined)] if joined else []) + list(words[1:])
+        if invocation.kind == "unset":
+            return _indexes_unproven(_names(operands))
+        return _unproven_declaration(keyword, operands)
+    i = _skip_prefixes(list(words), invocation.time_reserved)
+    if i == UNREADABLE:
+        return True  # `command -"$opt" let X`: the command after it may be any
+    if i is None or i >= len(words):
+        i = None  # nothing runs: no word, or `command -v`/`-V`
+    sources = [w.source for w in words]
+    if "coproc" in sources[:1] + (sources[i : i + 1] if i is not None else []):
+        return True  # `coproc let X`, `time coproc let X`: the walker does not look into coproc
+    if "[[" in sources:
+        # `time [[ X -eq 0 ]]`, `time [[ -v a[X] ]]`: the grammar parses `[[` as a word
+        # here and may split the conditional at `&&`, so it cannot be read.
+        return True
+    # Words before the command that are assignments (`time RANDOM=$X`): bash makes them, so
+    # they are judged as declarations are.
+    assigned = [w for w in words[:i] if _ASSIGNMENT_WORD.match(w.source)]
+    if assigned and _unproven_declaration("export", assigned):
+        return True
+    if i is None:
+        return False
+    # A non-literal command word (`"$cmd" X`) may be any command, `eval` and `let`
+    # included: like `eval`, it is opaque to the walker, and callers treat it so
+    # (`may_rewire_stdin` is true for it).
+    head = words[i].text
+    if head in DECLARATION_BUILTINS:
+        return _unproven_declaration(head, list(words[i + 1 :]))
+    operands = _names(words[i + 1 :])
+    if head == "let":
+        return any(not _word_pure(source) for _, _, source in operands)
+    if head == "unset":
+        return _indexes_unproven(operands)
+    if head in ("test", "["):
+        if any(_may_split(source) and not literal for _, literal, source in operands):
+            return True  # `test $OP`, `test "$@"`, `test {-v,a[X]}`, `test *`
+        # `test -v "$name"`, `test -v 'a[x]'`, `test "$op" 'a[X]'`: $op may be -v
+        return any(
+            (word == "-v" or not literal) and _indexes_unproven([target])
+            for (word, literal, _), target in zip(operands, operands[1:])
+        )
+    if head in _VARIABLE_WRITERS:
+        if head in _SHIFTED_BY_AN_ARGUMENT and any(
+            not literal and _may_split(source) for _, literal, source in operands
+        ):
+            # `read -p $x -p 'a[X]'`: when `$x` is empty the second `-p` is the prompt
+            # and `a[X]` is the name, whose index bash evaluates (#168).
+            return True
+        names, dynamic = _destinations(head, [(text, literal) for text, literal, _ in operands])
+        if dynamic:
+            return True  # `read "$1"`: may name an element or an integer variable
+        return any(
+            # `wait -p OPTIND` unsets the variable first, which removes its integer
+            # attribute, then stores the process ID as text (#16). An index is still
+            # evaluated (`wait -p 'a[X]'`).
+            (head != "wait" and name.split("[", 1)[0] in _BASH_INTEGERS)
+            or not all(map(_index_pure, _element_indexes(name)))
+            for name in names
+        )
+    return False
+
+
+# The keywords of the grammar's `unset_command`.
+_UNSET = ("unsetenv", "unset")
 
 
 def _unproven_descriptor(redirect: tree_sitter.Node, source: bytes) -> bool:
@@ -416,36 +341,10 @@ def _unproven_descriptor(redirect: tree_sitter.Node, source: bytes) -> bool:
 _MANY_WORDS = re.compile(r"\$[@*]|\$\{[@*!]|\$\{[^}]*\[[@*]\]")  # `"${a[@]:0}"` too
 
 
-def _words_after_redirect(node: tree_sitter.Node) -> list[tuple[str, bool, str]]:
-    """The words the grammar hung under the redirects of the statement ``node`` is the
-    body of (`let >/dev/null X`, `let <<E X`): bash passes every word after a redirect's
-    target to the command. Each is (text, literal, source), in source order."""
-    # A redirect after `a && let >x X` or `a | let >x X` hangs on the whole list or
-    # pipeline; its words still belong to the last command.
-    body, parent = node, node.parent
-    while parent is not None and parent.type in ("list", "pipeline", "negated_command"):
-        if parent.named_children[-1] != body:
-            return []
-        body, parent = parent, parent.parent
-    if parent is None or parent.type != "redirected_statement" or parent.child_by_field_name("body") != body:
-        return []
-    pieces = []
-    for redirect in parent.children_by_field_name("redirect"):
-        pieces += redirect.children_by_field_name("destination")[1:]
-        pieces += redirect.children_by_field_name("argument")
-    words = []
-    for piece in sorted(pieces, key=lambda n: n.start_byte):
-        source = _node_text(piece)
-        text, causes = lex_word(source)
-        literal = not causes or (causes == {"glob"} and bool(_ELEMENT_FORM.fullmatch(text)))
-        words.append((text, literal, source))
-    return words
-
-
 def _may_split(source: str) -> bool:
     """Whether a word as written may become several words: an unquoted expansion (split),
     `"$@"`, `"${a[@]}"` or `${!p*}` even quoted, or an unquoted brace or glob (`{-v,a[X]}`,
-    `*`). Callers excuse a glob that ``_name_words`` judged an element name."""
+    `*`). Callers excuse a glob that ``_names`` judged an element name."""
     if _MANY_WORDS.search(source):
         return True
     quote = None
@@ -473,15 +372,15 @@ _DECLARED_NAME = re.compile(_NAME + r"(?:\[.*\])?\+?", re.S)
 _ARRAY_LITERAL = re.compile(_NAME + r"(?:\[[^\]]*\])?\+?=\(")
 
 
-def _unproven_declaration(keyword: str, words: list[tuple[str, bool, str]]) -> bool:
+def _unproven_declaration(keyword: str, operands: list[Word]) -> bool:
     """A declaration that may make bash evaluate arithmetic: `-i`, an option or name the
     walker cannot read, a name that is one of bash's integer variables, an element whose
     index is not literal numbers, or a value bash may reparse as a compound assignment.
-    `declare -p`/`-f` only display. Each word is (text, literal, source as written)."""
-    pairs = [(text, literal) for text, literal, _ in words]
-    if keyword in NAMEREF_BUILTINS and _display_only(pairs):
+    `declare -p`/`-f` only display."""
+    if _displays_only(keyword, operands):
         return False
-    options = [text for text, literal in pairs if literal and text.startswith(("-", "+"))]
+    words = _names(operands)
+    options = [text for text, literal, _ in words if literal and text.startswith(("-", "+"))]
     # Bash reparses a value as a compound assignment, whose keys it evaluates, with `-a`
     # (`declare -a "a=$X"`, also export/readonly), or with declare/typeset/local on a name
     # that may already be an array (`b=(); declare 'b=([X]=1)'`). Only an unquoted

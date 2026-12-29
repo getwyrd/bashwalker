@@ -7,9 +7,8 @@ import re
 import tree_sitter
 
 from bashwalker import reasons
-from bashwalker.arithmetic import _pure, _word_children
+from bashwalker.arithmetic import _pure
 from bashwalker.bash_data import _BRACE_SUBSTITUTION_STARTS
-from bashwalker.checks import _time_reserved
 from bashwalker.grammar import (
     ERROR_KIND,
     REDIRECT_OPERATORS,
@@ -28,7 +27,6 @@ from bashwalker.grammar import (
     _iter_nodes,
     _joined_across_lines,
     _lenient,
-    _node_text,
     _opening,
     _quoted_heredoc,
     _unescaped_metachar,
@@ -350,11 +348,6 @@ def untrusted_features(tree: tree_sitter.Tree, source: bytes) -> tuple[str, ...]
                 if inner.type in _TEXT_KINDS and _SUBSTITUTION_TEXT.search(_decoded(inner)):
                     note(reasons.QUOTED_ARITHMETIC)
                     break
-        if node.type == "command" and _is_coproc(node):
-            # `coproc cmd` runs cmd in a subshell whose stdin and stdout are pipes to the
-            # shell; the grammar reads `coproc` as the command word and misparses
-            # `coproc NAME { …; }`, so no fact about it holds (#26).
-            note(reasons.COPROC)
         if node.type == "expansion" and node.text.endswith(b"@P}"):
             # `${v@P}` expands v's value as a prompt, which runs `$(…)` in it; the value
             # is only known at run time.
@@ -499,20 +492,3 @@ _UNPARSED_WRITE = re.compile(rb"\$\{!?(?:" + _NAME_BYTES + rb"|[0-9]+|[@*#?$!-])
 # A substring of `$#` or `$!`, up to the first `}`. `:-`, `:=`, `:?` and `:+` are other
 # operators.
 _SPECIAL_SUBSTRING = re.compile(rb"\$\{[#!]:(?![-=?+])([^}]*)")
-
-
-def _is_coproc(node: tree_sitter.Node) -> bool:
-    """Whether bash reads this command as a coprocess: `coproc` is a reserved word only
-    unquoted and first, with nothing before it (an assignment or a redirect makes it the
-    command named `coproc`), or after a reserved `time` and its options."""
-    if not _time_reserved(node):
-        return False
-    words = [_node_text(c) for c in _word_children(node)]
-    # Every reserved `time` and its options, and every `!` the grammar left as a word
-    # (`time ! coproc …`, `! ! coproc …`); an option other than `-p` is skipped too, which
-    # fails closed.
-    while words[:1] in (["time"], ["!"]):
-        reserved, words = words[0], words[1:]
-        while reserved == "time" and words and words[0].startswith("-"):
-            words = words[1:]
-    return words[:1] == ["coproc"]

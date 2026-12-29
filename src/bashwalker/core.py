@@ -1058,8 +1058,13 @@ def _kept_quotes(root: tree_sitter.Node) -> bool:
 
 def _exact(raw: bytes) -> str:
     """The text of a fact, or one compared with a fact: a lone surrogate the caller passed
-    in is kept, so the text encodes back to the same bytes."""
-    return raw.decode("utf-8", "surrogatepass")
+    in is kept, so the text encodes back to the same bytes. Refused when the grammar cut a
+    character in two, since the text is then not a word of the line (#214)."""
+    try:
+        return raw.decode("utf-8", "surrogatepass")
+    except UnicodeDecodeError:
+        pass  # raised below, so that the error, which holds the input, is not its context
+    raise ParseRefused("a word the parser cut inside a character")
 
 
 def _lenient(raw: bytes) -> str:
@@ -2266,7 +2271,7 @@ def _test_words_split(
             if piece.type == "concatenation":
                 stack.extend(piece.children)
             elif piece.type in ("word", "extglob_pattern", "regex") and _unquoted_any(
-                _exact(piece.text),
+                _lenient(piece.text),
                 _TEST_WORD_ENDS.get(role, _TEST_WORD_ENDS[None]),
             ):
                 return False
@@ -2277,7 +2282,7 @@ def _test_words_split(
                 # in an opaque regex leaf, so no invocation reports it.
                 return False
             elif role == "test_regex" and piece.type in ("word", "regex") and _regex_unproven(
-                _exact(piece.text)
+                _lenient(piece.text)
             ):
                 return False
     return True

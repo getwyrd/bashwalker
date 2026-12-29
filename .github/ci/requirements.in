@@ -1,0 +1,10 @@
+# What the CI jobs (.github/workflows/ci.yml) and the release's test jobs install before
+# the project itself: its dependencies, pytest, and setuptools, which builds it without
+# isolation. The tree-sitter pins are those of pyproject.toml; test_requirements.py checks it.
+# Compile with:
+#   pip-compile --allow-unsafe --generate-hashes --strip-extras requirements.in
+# Every pin is at least 7 days old when chosen.
+pytest
+setuptools
+tree-sitter==0.27.0
+tree-sitter-bash==0.25.1

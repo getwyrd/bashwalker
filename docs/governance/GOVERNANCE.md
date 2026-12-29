@@ -91,7 +91,7 @@ This is the enforcement backstop the Code of Conduct refers to: deliberate and d
 | Changes to *this* document | See below | Unanimous maintainers |
 | Removal for cause | *Removal for cause* (above) | Two maintainers (Associate); two-thirds (Maintainer, board) |
 
-A **new feature** is never a routine change: it enters through an enhancement proposal (`../design/proposals/`) and is therefore the **architecture board's** decision, not an individual maintainer's merge.
+A new feature that **spans several pull requests, changes how components interact, or defines a milestone** enters through an enhancement proposal (`../design/proposals/`) and is therefore the **architecture board's** decision, not an individual maintainer's merge. A contained feature needs no proposal: it starts from an issue, like a bug fix, and a maintainer decides on its pull request.
 
 An ADR — and likewise a specification or proposal — is moved to **Accepted** only when it carries **no unresolved `[OPEN]` items**: open questions must be resolved, or deferred to a named follow-up, before ratification.
 

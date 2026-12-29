@@ -1319,6 +1319,36 @@ def test_rule3_stdin_sources():
     assert stdin_of("PATH=x >/dev/null")[""][0] == "unknown"  # untrusted (MISSING)
 
 
+@pytest.mark.parametrize("command, kinds", [
+    ("a | b && c", "terminal pipe terminal"),
+    ("a | b | c && d", "terminal pipe pipe terminal"),
+    ("a | b | c || d | e", "terminal pipe pipe terminal pipe"),
+    ("a | b | c && d || e", "terminal pipe pipe terminal terminal"),
+    ("a | b | c && d <f", "terminal pipe pipe unknown"),
+    ("a | b | c && d &", "unknown pipe pipe unknown"),
+    ("a | b | { c && d; }", "terminal pipe pipe pipe"),
+    ("{ a | b | c && d; } <f", "unknown pipe pipe unknown"),
+    ("z | { a | b | c && d; }", "terminal pipe pipe pipe pipe"),
+    ("a | b | c && d 2>x | e", "terminal pipe pipe terminal pipe"),
+    ("a <<E | b && c 2>x | d\nx\nE", "literal pipe terminal pipe"),
+    ("a <<E | b | c | d && e\nx\nE", "literal pipe pipe pipe terminal"),
+    ("a <<E | b | c | d && e | g || h\nx\nE", "literal pipe pipe pipe terminal pipe terminal"),
+    ("a | b | c && d | e | g && h", "terminal pipe pipe terminal pipe pipe terminal"),
+    ("a || b 2>x | c 2>&1 | d", "terminal terminal pipe pipe"),
+    ("a <<E | b && c\nx\nE", "literal pipe terminal"),
+    ("a <<E | b | c && d\nx\nE", "literal pipe pipe terminal"),
+    ("a <<E || b | c\nx\nE", "literal terminal pipe"),
+    ("a <<<x <<E && b\ny\nE", "literal unknown"),
+    ("z | a <<E && b\nx\nE", "terminal literal unknown"),
+])
+def test_a_command_after_a_pipeline_reads_the_shell_s_stdin(command, kinds):
+    """The grammar puts `&& d` inside the pipeline, and `&& b` under the here-doc."""
+    walked = bashwalker.walk(command)
+    assert walked.untrusted == ()
+    got = {i.words[0].text: i.stdin.kind for i in walked.invocations}
+    assert " ".join(got[name] for name in sorted(got, key=command.index)) == kinds
+
+
 def test_rule3_path_stdin_keeps_its_redirect():
     # The stdin is unknown, but the redirect stays for a caller that resolves the path
     # when the command runs. Only fd 0 is stdin.

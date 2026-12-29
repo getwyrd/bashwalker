@@ -28,8 +28,9 @@ assignment's name is not a bash identifier (#113). Versions before
 #159), after a here-string on a descriptor, `0<<<w B=2 cmd` (#160), inside an expansion in a
 pattern, a regex or a default word, `${x#$(cmd)}` (#165), after a repeated `!` or a `time`
 before `!` or a compound command (#167), and in a variable's value that `read` or `mapfile`
-(#168) or a redirect's descriptor after leading blanks (#185) evaluates as an index. Use
-0.3.0 or later.
+(#168) or a redirect's descriptor after leading blanks (#185) evaluates as an index. Versions
+before 0.3.1 can report the wrong stdin for a command after a pipeline of three or more
+stages (`a | b | c && d`) or after a here-doc's command (#205). Use 0.3.1 or later.
 
 The threat model (assets, trust boundaries, adversaries and the attacks the project must
 withstand) is maintained with the design documentation: see

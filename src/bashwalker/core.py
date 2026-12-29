@@ -1561,6 +1561,9 @@ class Ctx:
     # In a simple command's redirects: the stdin its words are expanded with. bash
     # expands words before it performs any redirect.
     command_stdin: Stdin | None = None
+    # For a list or a pipeline the grammar put in a pipeline (`a | b | c && d`): the stdin
+    # the outer one was given, which the commands bash runs after it read.
+    after_pipeline: Stdin | None = None
 
 
 Handler = Callable[["Walker", tree_sitter.Node, Ctx, int, tuple], object]
@@ -2440,24 +2443,53 @@ def _pipeline(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> 
                 later = True
             continue
         stages.append((child, later))
+    # The stdin the whole pipeline was given. After a here-doc's line (`a <<E | b && c`) the
+    # node holds only the later stages, whose own stdin is the pipe.
+    given = ctx.stdin if ctx.after_pipeline is None else ctx.after_pipeline
+    ctx = replace(ctx, after_pipeline=None)
     # A trailing redirect on a pipeline belongs to its last stage, as in bash.
     last = max((i for i, (c, _) in enumerate(stages) if c.type != "comment"), default=-1)
     for i, (child, is_later) in enumerate(stages):
         stage_ctx = replace(ctx, stdin=PIPE) if is_later else ctx
+        if not _is_one_stage(child):
+            stage_ctx = replace(stage_ctx, after_pipeline=given)
         walker.visit(child, stage_ctx, depth + 1, bound if i == last else ())
     if bound and last < 0:
         _apply_compound(walker, bound, ctx, depth)
 
 
+def _is_one_stage(node: tree_sitter.Node | None) -> bool:
+    """Whether what the grammar put in a pipeline as a stage is one command, not a list or
+    a pipeline (`a | b | c && d`, `a | b && c 2>x | d`)."""
+    while node is not None and node.type in ("redirected_statement", "negated_command"):
+        if node.type == "negated_command":
+            node = next(iter(node.named_children), None)
+        else:
+            node = node.child_by_field_name("body")
+    return node is not None and node.type not in ("list", "pipeline")
+
+
 def _list(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
     """`a && b`, `a || b`: tree-sitter attaches a trailing redirect to the whole list
-    (`x || bash 0<f`), but bash attaches it to the last command only, as in a pipeline."""
-    if not bound:
-        _children(walker, node, ctx, depth)
-        return
+    (`x || bash 0<f`), but bash attaches it to the last command only, as in a pipeline.
+
+    It also ends a pipeline of three or more stages in a list (`a | b | c && d` is
+    `a | (b | c && d)` to it, and `a <<E | b && c` alike). bash runs `d` after the pipeline,
+    with the stdin the pipeline was given, so only the list's first command reads the
+    pipe."""
     parts = [c for c in node.named_children if c.type != "comment"]
+    first = replace(ctx, after_pipeline=None)
+    if parts and not _is_one_stage(parts[0]):
+        first = ctx
+    rest = replace(
+        ctx,
+        stdin=ctx.stdin if ctx.after_pipeline is None else ctx.after_pipeline,
+        after_pipeline=None,
+    )
     for child in node.named_children:
-        walker.visit(child, _async(child, ctx), depth + 1, bound if child is parts[-1] else ())
+        inner = first if parts and child == parts[0] else rest
+        last = bool(parts) and child == parts[-1]
+        walker.visit(child, _async(child, inner), depth + 1, bound if last else ())
 
 
 def _negated(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> None:
@@ -3242,13 +3274,13 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
                     arguments[-1][1] = child.end_byte
                 else:
                     arguments.append([child.start_byte, child.end_byte])
-            if piped or child.type == "pipeline":
-                rest = PIPE
-            elif ctx.stdin.kind == "pipe":
-                rest = UNKNOWN
-            else:
-                rest = ctx.stdin
-            walker.visit(child, replace(ctx, stdin=rest, role=None), depth + 1)
+            # What follows the command (`&& b`) reads the shell's stdin, which the redirects
+            # of the command before it do not change (`a <<<x <<E && b`).
+            after = ctx.stdin if ctx.stdin.kind == "terminal" else UNKNOWN
+            rest_ctx = replace(ctx, stdin=after, role=None)
+            if fname != "right" and (piped or child.type == "pipeline"):
+                rest_ctx = replace(rest_ctx, stdin=PIPE, after_pipeline=after)
+            walker.visit(child, rest_ctx, depth + 1)
     feed = UNKNOWN
     # The body as bash reads it, from the source: the grammar's body node starts at its
     # first non-blank character, so it would drop leading blank lines and indentation (#70).

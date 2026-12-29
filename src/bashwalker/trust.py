@@ -20,6 +20,7 @@ from bashwalker.grammar import (
     _TEST_EXPRESSIONS,
     _TEXT_KINDS,
     _Scan,
+    _ancestors,
     _escaped,
     _exact,
     _heredoc_runs,
@@ -203,38 +204,35 @@ _ONE_LINE_KINDS = frozenset((
 ))
 
 
-def _in_comment(root: tree_sitter.Node, i: int) -> bool:
+def _in_comment(root: tree_sitter.Node, i: int, scan: _Scan) -> bool:
     """Whether byte ``i`` is in a comment (a backslash ending one escapes nothing)."""
     node = root.descendant_for_byte_range(i, i + 1)
-    while node is not None:
-        if node.type == "comment":
-            return True
-        node = node.parent
-    return False
+    return node is not None and (
+        node.type == "comment" or any(n.type == "comment" for n in _ancestors(node, scan))
+    )
 
 
-def _heredoc_start(redirect: tree_sitter.Node, source: bytes) -> int | None:
+def _heredoc_start(redirect: tree_sitter.Node, source: bytes, scan: _Scan) -> int | None:
     """Where bash starts reading a here-doc's body: after the newline that ends the
     operator's command line (a here-doc before `|` or `&&` and a line break too). A
     newline inside a word or a substitution on that line (`: <<E "a⏎b"`), or escaped,
     does not end it."""
     root = redirect
-    while root.parent is not None:
-        root = root.parent
+    for root in _ancestors(redirect, scan):
+        pass
     for child in redirect.children:
         if child.type == "heredoc_start":
             newline = source.find(b"\n", child.end_byte)
             while newline >= 0:
                 inside = root.descendant_for_byte_range(newline, newline + 1)
                 word = None
-                while inside is not None:
-                    if (inside.type in _ONE_LINE_KINDS and inside.start_byte < newline
-                            and inside.start_byte >= child.end_byte):
-                        word = inside  # the outermost one after the operator
-                    inside = inside.parent
+                for node in () if inside is None else (inside, *_ancestors(inside, scan)):
+                    if (node.type in _ONE_LINE_KINDS and node.start_byte < newline
+                            and node.start_byte >= child.end_byte):
+                        word = node  # the outermost one after the operator
                 if word is not None:
                     newline = source.find(b"\n", max(word.end_byte, newline + 1))
-                elif _escaped(source, newline) and not _in_comment(root, newline - 1):
+                elif _escaped(source, newline) and not _in_comment(root, newline - 1, scan):
                     newline = source.find(b"\n", newline + 1)
                 else:
                     return newline + 1
@@ -242,13 +240,15 @@ def _heredoc_start(redirect: tree_sitter.Node, source: bytes) -> int | None:
     return None
 
 
-def _misplaced_heredoc(redirect: tree_sitter.Node, source: bytes) -> str | None:
+def _misplaced_heredoc(
+    redirect: tree_sitter.Node, source: bytes, scan: _Scan
+) -> str | None:
     """Why the grammar's here-doc body is not the one bash reads, or None. bash reads it
     from the line after the operator's (`cat <<E |` then a line break: the grammar takes
     the body for the next command) and ends it on the first line that is exactly the
     delimiter (not `E ` or ` E`)."""
     parts = {c.type: c for c in redirect.children}
-    start = _heredoc_start(redirect, source)
+    start = _heredoc_start(redirect, source, scan)
     body, end = parts.get("heredoc_body"), parts.get("heredoc_end")
     if start is None or end is None:
         return None
@@ -299,7 +299,7 @@ def _untrusted_features(
                 note(reasons.HEREDOC_DELIMITER)
         if node.type == "heredoc_redirect":
             heredocs.append(node)
-            misplaced = _misplaced_heredoc(node, source)
+            misplaced = _misplaced_heredoc(node, source, scan)
             if misplaced:
                 note(misplaced)
         # tree-sitter-bash parses neither of these backtick forms; bash runs both

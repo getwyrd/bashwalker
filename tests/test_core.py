@@ -2904,6 +2904,13 @@ def test_rule5_the_scans_outside_the_walk_are_bounded(monkeypatch):
         line = unit * 25 + "x;" * 3000 + close * 25
         with pytest.raises(bashwalker.ParseRefused, match="^scan budget exceeded$"):
             bashwalker.walk(line)
+    # So are the climbs from a node to those above it.
+    climbs = "$(" * 60 + "x;" * 1500 + ")" * 60
+    with pytest.raises(bashwalker.ParseRefused, match="^scan budget exceeded$"):
+        bashwalker.walk(climbs, bashwalker.Limits(max_depth=300, max_work=1 << 20))
+    plus = "echo $((" + "1+" * 400 + "1))"
+    assert bashwalker.walk(plus, bashwalker.Limits(max_depth=500)).untrusted == ()
+
     # The limit grows with the line, so one that is only long is not refused.
     wide = bashwalker.Limits(max_input_bytes=1 << 20, max_work=1 << 20)
     for unit in ("[ -n x ]; ", "a\\\nb; ", "$(( 1 + 2 )); "):

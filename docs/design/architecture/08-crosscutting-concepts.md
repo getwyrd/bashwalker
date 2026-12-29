@@ -233,7 +233,7 @@ The budget does not cover the scans of the whole tree either: `untrusted_feature
 arithmetic rule run before and after the walk, not in it. Some do work at each level for all
 that is inside it, so `walk()` checks `max_depth` in one pass right after parsing, before any
 scan (#173). The scans have a count of their own (#191): every pass over tree nodes outside
-the walk's visits spends from one `_Scan` per `walk()`, and more than 64 nodes per byte of
+the walk's visits, and every climb from a node to those above it, spends from one `_Scan` per `walk()`, and more than 64 nodes per byte of
 the line raise `ParseRefused("scan budget exceeded")`. An ordinary line needs up to 28 per
 byte; tests and arithmetic nested in each other dozens of times need over 200. The limit is
 no option: it grows with the line, so a caller who raises `max_input_bytes` needs nothing

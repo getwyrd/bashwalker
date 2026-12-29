@@ -93,6 +93,15 @@ def _iter_nodes(root: tree_sitter.Node, scan: _Scan) -> Iterator[tree_sitter.Nod
         stack.extend(reversed(node.children))
 
 
+def _ancestors(node: tree_sitter.Node, scan: _Scan) -> Iterator[tree_sitter.Node]:
+    """The nodes above ``node``, nearest first."""
+    above = node.parent
+    while above is not None:
+        scan.spend()
+        yield above
+        above = above.parent
+
+
 def _exact(raw: bytes) -> str:
     """The text of a fact, or one compared with a fact: a lone surrogate the caller passed
     in is kept, so the text encodes back to the same bytes. Refused when the grammar cut a

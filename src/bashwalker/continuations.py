@@ -77,7 +77,7 @@ def _in_quoted_heredoc(
             for c in node.children
         ):
             continue
-        start = _heredoc_start(node, source)
+        start = _heredoc_start(node, source, scan)
         if start is not None:
             k = bisect.bisect_left(at, start)
             if k < len(at) and at[k] < node.end_byte:

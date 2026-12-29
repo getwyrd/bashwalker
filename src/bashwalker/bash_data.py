@@ -134,8 +134,8 @@ _SHOPT_NAMES_SAFE = {
 
 # What bash reads as an operator in `[[ … ]]`, by its text (bash 5.3's `test_unop`,
 # `test_binop` and `=~`; the unary ones are tested, and the same in 5.1 and 5.2). A word is
-# one only where bash's grammar expects an operator: `-foo` and `-nt` are operands in `[[ -nt ]]` and
-# `[[ -foo -nt bar ]]` (#74).
+# one only where bash's grammar expects an operator: `-foo` and `-nt` are operands in
+# `[[ -nt ]]` and `[[ -foo -nt bar ]]` (#74).
 _TEST_UNARY = frozenset("-" + c for c in "abcdefghknoprstuvwxzGLNORS")
 _TEST_BINARY = frozenset(("-nt", "-ot", "-ef", "-eq", "-ne", "-lt", "-le", "-gt", "-ge",
                           "==", "=", "!=", "=~"))

@@ -182,7 +182,7 @@ def compute_priority(severity: str, reach: str, flags: dict[str, bool], review_p
                      existing_labels: set[str]) -> tuple[int, int, list[str]]:
     """ADR-0005 sections 2 and 3. Returns (priority, table_priority, notes).
 
-    Order where the rules disagree (an open question in ADR-0005): the table, then a
+    Order where the rules disagree (ADR-0005 section 3): the table, then a
     deferred review finding keeps the review's priority, then the floors."""
     base = TABLE[severity][reach]
     prio, notes = base, []

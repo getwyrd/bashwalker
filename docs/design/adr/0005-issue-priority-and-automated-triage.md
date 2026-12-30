@@ -92,6 +92,10 @@ The labels are `priority:P0` to `priority:P3`. The same table applies to every i
 
 ### 3. Overrides
 
+They apply in this order: a deferred review finding first takes the review's priority in
+place of the table's; then each "at least" rule raises the result if it is below that
+rule's priority, and never lowers it.
+
 - **Security or safety bugs get at least P1, even when `reach:adversarial`.** bashwalker's
   main threat is an adversary who writes the command line (threat model §14.3), so an
   attacker-only misread is the case that matters most, as in nl-shell. A security or safety
@@ -111,8 +115,8 @@ The labels are `priority:P0` to `priority:P3`. The same table applies to every i
 `.github/workflows/triage-priority.yml` runs `.github/triage/triage_priority.py` on each new
 issue without a priority. It:
 
-1. sets type (`bug`, `enhancement`, `documentation` or `research`), severity, reach, area
-   and a `priority:*` label;
+1. sets type (`bug`, `enhancement`, `documentation` or `research`), severity, reach, up
+   to two areas and a `priority:*` label;
 2. posts one comment with a sentence of reasoning per label, so the maintainer can check the
    call quickly;
 3. assigns by area from the owner table in `labels.json`;
@@ -126,9 +130,11 @@ closing and re-milestoning issues. So the model MUST NOT hold a token that can w
   short-lived Claude credential (OIDC workload identity federation; no API key is
   stored). Token permissions are per job, so the split MUST be between jobs.
 - A second job runs no model, alone holds `issues: write`, and applies the verdict as data.
-  It accepts only labels from `labels.json` (one of each kind, plus `needs-triage`), only an
-  assignee from the owner table, and posts the comment as text. A verdict that fails these
-  checks is dropped and the issue gets `needs-triage`.
+  It accepts only the four types and the labels in `labels.json` (one of each kind, up to
+  two areas, plus `needs-triage`), only an assignee from the owner table, and posts the
+  comment as text. If anything in the plan fails these checks, it writes nothing and fails.
+- The first job checks the model's answer against the same fixed sets. An answer that does
+  not pass is dropped, and the issue gets `needs-triage`.
 - Reasons never quote the issue; an issue that appears to contain a secret or an undisclosed
   vulnerability gets its labels but no posted reasons.
 

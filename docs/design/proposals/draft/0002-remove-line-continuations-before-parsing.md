@@ -16,6 +16,8 @@ tags:
 
 ## Motivation
 
+This section describes the walker before #128.
+
 bash removes an unquoted backslash-newline before it splits a line into words. tree-sitter-bash
 does not, so a line continuation splits whatever the grammar treats as a separate field: a word
 (`al\<newline>pha`), a declaration operand, a prefix assignment and its command name, a
@@ -47,7 +49,7 @@ things make the change worth more than that:
 
 Normalize the line the way bash's reader does, then parse and walk the result.
 
-1. **First parse** of the line as written (as today). From its tree, take the spans where a
+1. **First parse** of the line as written. From its tree, take the spans where a
    backslash-newline is text, not a continuation. Tested on bash 5.3.9:
 
    | Where | bash |
@@ -70,7 +72,7 @@ Normalize the line the way bash's reader does, then parse and walk the result.
      continuation before it reads `#`, so it reads one word, `a#bc`.
    - `` `printf %s 'a\<newline>b'` ``: bash removes the continuation in a backtick
      substitution before it reads the single quotes inside, and passes `ab`. The grammar
-     reads a `raw_string`. Today this tree is even trusted (#122).
+     reads a `raw_string`. Before #127 this tree was even trusted (#122).
    - `[[ ab =~ a'\<newline>'b ]]`: the grammar keeps the regex as one text node, so no tree
      shows the single quotes that keep the continuation (bash: no match).
 
@@ -95,7 +97,7 @@ Normalize the line the way bash's reader does, then parse and walk the result.
    substitution, `_kept_quotes`), the tree does not show what bash keeps, so the fallback
    adds its own untrusted reason ("backslash-newline the walker could not remove"). It does
    not rely on the scan, whose masks hide the pairs there. A pair in single quotes, `$'…'`
-   or a quoted here-doc body that the tree shows correctly is text, as today:
+   or a quoted here-doc body that the tree shows correctly is text, as before:
    `printf '%s' 'a\<newline>b'` stays trusted if nothing else flags it.
 
    **The fallback's facts are reduced.** Once the cross-field code is gone (step 5), a
@@ -128,9 +130,9 @@ Normalize the line the way bash's reader does, then parse and walk the result.
    the walker falls back to the first tree and adds the fallback's reason. Both checks are
    linear.
 4. **Normalization never makes a line more trusted.** The scan runs on the raw tree and
-   bytes, as today, on both paths: a scan of the normalized text could not see the pairs it
-   removed. A fallback may add reasons, and the backtick case does (it is trusted today
-   and wrongly so, #122). No reason the raw scan gives is dropped. The scan's
+   bytes, as before, on both paths: a scan of the normalized text could not see the pairs it
+   removed. A fallback may add reasons, and the backtick case does (it was once
+   trusted, wrongly, #122). No reason the raw scan gives is dropped. The scan's
    "backslash-newline" reason is kept unchanged. It is coarse: it fires on any `\<newline>` outside single quotes, so also on
    pairs bash keeps as text (in a quoted here-doc body, after an escaped backslash
    `\\<newline>`). This proposal changes facts, not trust decisions: those lines stay
@@ -143,11 +145,13 @@ Normalize the line the way bash's reader does, then parse and walk the result.
    - the continuation guard in `_redirect_operands`.
 
    **Keep the assembly of pieces that only touch.** The grammar splits some words without
-   any continuation, and the same functions recover them on trusted lines:
+   any continuation, and the same functions recover them:
    - `declare A[1]=(x)y` is one operand to bash and two nodes to the grammar. The
      declaration rebuild reports `(x)y`.
    - `A=(x)y B=1 printf ok`: the grammar makes `y` the command name and `B=1` an argument.
-     `tails` and `late_prefix` recover both prefix assignments and `printf`.
+     `tails` and `late_prefix` recover both prefix assignments and `printf`. Since the fix of
+     #114 such a line is untrusted ("command name the parser took from the word before it");
+     the other two are trusted.
    - `cat <<<a<(echo b)`: `herestring_ends` keeps the target one word.
 
    Normalization does not run on these lines, so that code stays.
@@ -157,14 +161,15 @@ Normalize the line the way bash's reader does, then parse and walk the result.
    continuation handling stays (architecture §5, public helpers).
 
 Rule 5: the normalization and the mapping are linear. The second parse runs only when the line
-has a continuation the walker can remove, so a line without one is parsed once; it parses at
-most the same number of bytes again. Each parse has the time limit `Limits.max_parse_seconds`.
+has a continuation the walker can remove, so a line without one takes one
+`parse_source()` call. The second call reads at most the same number of bytes again. Each
+call has the time limit `Limits.max_parse_seconds`.
 The work budget counts walk nodes, as now; the extra parse, like the first, is not charged
 (§8.4).
 
 ## Alternatives considered
 
-- **Keep rejoining after the parse** (today). Every grammar field is a boundary a continuation
+- **Keep rejoining after the parse** (as before #128). Every grammar field is a boundary a continuation
   can cross. The code grows with each one found, and it is where the newest bugs are, some of
   them on trusted lines.
 - **Fix #113 and #114 alone.** Targeted fixes for the trusted-line bugs: check that a word
@@ -174,21 +179,21 @@ The work budget counts walk nodes, as now; the extra parse, like the first, is n
   boundary still needs its own code. Worth doing first, as the bug fixes, whichever way this
   proposal goes.
 - **Refuse any line with a continuation** (`ParseRefused`). Simple, but callers lose the facts
-  of common multi-line commands written with `\`, which they can show in a confirmation today.
+  of common multi-line commands written with `\`, which they can show in a confirmation.
 - **Patch the grammar.** tree-sitter-bash's scanner would need bash's reader semantics. That
   forks the pinned grammar (ADR-0006).
 
 ## Graduation criteria
 
 - The #55 tests keep their cases and their untrusted assertions. Their expected facts change
-  where the normalized tree reads the line as bash does. `cat 1\<newline>2>/x` today keeps
-  `12` as an argument and warns of a split descriptor. After normalization, `12` is the
+  where the normalized tree reads the line as bash does. `cat 1\<newline>2>/x` kept
+  `12` as an argument and warned of a split descriptor. After normalization, `12` is the
   redirect's descriptor, as in bash, and the test expects that.
-- Trusted lines whose pieces only touch keep their facts: `declare A[1]=(x)y` gives
+- Lines whose pieces only touch keep their facts: `declare A[1]=(x)y` gives
   `(x)y`; `A=(x)y B=1 printf ok` gives the prefix assignments `A` and `B` and the command
   `printf`.
 - The trust verdict of every existing test is unchanged, including a `\<newline>` in a
-  quoted here-doc body and after `\\` (both untrusted today).
+  quoted here-doc body and after `\\` (both untrusted).
 - The differential test and the existing linearity tests pass.
 - The differential test skips untrusted walks, so a new test checks the facts on the
   normalized path against bash for lines with continuations: words, command names and

@@ -50,8 +50,10 @@ stays untrusted.
 - `shopt -s extglob`, `set -o posix` and the `compat*` options come back untrusted, as do lines
   such as `source env.sh && make` or `$cmd; ls`, where unseen code runs before another
   command. Callers confirm or block them.
-- Each danger is checked in bash 5.1, 5.2 and 5.3 by the differential job
-  (`MODE_PROBES` in `tests/test_differential.py`).
+- The differential job shows in bash 5.1, 5.2 and 5.3 that each of the four options above, and
+  an option set by `eval`, changes what a later command does (`MODE_PROBES` in
+  `tests/test_differential.py`). The other ways to set one are covered by unit tests of the
+  walker only.
 - `set` and `shopt` count by their decoded name (`$'set' -H`), and the tree is untrusted
   wherever they appear, also as the last command.
 - Unseen code with nothing after it in the line stays trusted (`source venv/bin/activate`):

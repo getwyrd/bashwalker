@@ -26,16 +26,16 @@ The options:
 - **shfmt's parser (mvdan/sh).** Mature, but it is a Go program, so each line would cost a
   subprocess, and it is not bash either.
 - **tree-sitter-bash.** Mature and widely used, it runs in-process through the tree-sitter
-  Python binding. It always returns a tree, marking what it can't parse with `ERROR` and
-  `MISSING` nodes. It was written for editors, and it reads some forms differently from bash.
+  Python binding. It returns a tree for any input, marking what it can't parse with `ERROR`
+  and `MISSING` nodes. It was written for editors, and it reads some forms differently from bash.
 
 ## Decision
 
 We will parse with tree-sitter-bash through the tree-sitter Python binding, and pin both
 exactly; `pyproject.toml` holds the versions. Every form the grammar may read differently
 from bash makes the tree untrusted (Rule 1), and the differential test compares the walker
-with bash and shfmt to find forms that aren't listed yet. A pin moves only in a reviewed pull request that passes the differential test on every
-supported bash version.
+with bash and shfmt to find forms that aren't listed yet. A pin moves only in a reviewed pull
+request that passes the differential test on every supported bash version.
 
 We reject running bash or shfmt at run time. Both stay oracles in the tests.
 
@@ -46,5 +46,8 @@ We reject running bash or shfmt at run time. Both stay oracles in the tests.
   is ongoing work (threat model §14.5, §14.9).
 - A grammar release can change the facts, so callers must pin bashwalker exactly, and each
   pin move is reviewed like a code change.
+- The grammar's own work is not bounded: on some short lines the parser takes exponential
+  time (#226). So a parse has a time limit, and a line that needs longer is refused
+  (architecture §8.4).
 - One grammar serves every bash version. Syntax that only some versions accept has to be
   handled by bashwalker, not the grammar (proposal 0001).

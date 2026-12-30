@@ -263,7 +263,7 @@ inputs that hold control characters in refused lines (`test_refusals_never_quote
   releases older than 5.0 will not be supported. Draft proposal 0001
   (#27) designs support for several versions. When it is implemented, the caller's statement
   of which bash runs the line becomes a trusted input, and this section gains an entry for it.
-- **Known misreads in the latest release, 0.3.1:** none known.
+- **Known misreads in the latest release, 0.4.0:** none known.
 - **Known misreads on `main`:** none known.
 
   Both lists name only misreads that make a trusted tree wrong. A misread is listed here

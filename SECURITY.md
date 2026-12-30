@@ -34,9 +34,9 @@ before `!` or a compound command (#167), and in a variable's value that `read` o
 (#168) or a redirect's descriptor after leading blanks (#185) evaluates as an index. Versions
 before 0.3.1 can report the wrong stdin for a command after a pipeline of three or more
 stages (`a | b | c && d`) or after a here-doc's command (#205), and for the commands after a
-redirect that moves descriptor 0 away, `: 3<&0-` (#206). Versions before 0.4 can hang on a
-short line, such as `[ a =~ b ]|` repeated 30 times (#226). Use the latest version, and until
-0.4.0 is out run `walk()` with a time limit of your own if untrusted people choose the line.
+redirect that moves descriptor 0 away, `: 3<&0-` (#206). Versions before 0.4.0 can hang on a
+short line, such as `[ a =~ b ]|` repeated 30 times (#226), and raise a `UnicodeDecodeError`
+for a lone surrogate inside `[[ … ]]` (#214). Use 0.4.0 or later.
 
 The threat model (assets, trust boundaries, adversaries and the attacks the project must
 withstand) is maintained with the design documentation: see

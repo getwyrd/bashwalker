@@ -78,7 +78,7 @@ from bashwalker.checks import (
     command_head,
     may_rewire_stdin,
 )
-from bashwalker.continuations import _normalized
+from bashwalker.continuations import _normalized, _words_as_read
 from bashwalker.facts import (
     DEFAULT_LIMITS,
     MAX_DEPTH,
@@ -190,10 +190,18 @@ def walk(source: str, limits: Limits = DEFAULT_LIMITS) -> Walk:
     for check, reason in _COMMAND_CHECKS:
         if any(map(check, layer.invocations)):
             walker.note_untrusted(reason)
-    # A line continuation outside single quotes (`OPT\<newline>IND=$X`): bash joins the
-    # pieces into a name the arithmetic checks would match, so they cannot rule it out.
-    if reasons.BACKSLASH_NEWLINE in layer.untrusted or walker.regrouped or _unproven_arithmetic(
-        tree.root_node, walker.source, layer.invocations, scan
+    # In a line walked as written, bash joins what a continuation splits
+    # (`OPT\<newline>IND=$X`) into a name the arithmetic checks would match, so they cannot
+    # rule it out. With the continuations removed they read the joined text, also of a
+    # command's words, whose source the walk reports as written (#241).
+    joined = isinstance(normalized, tuple)
+    if (
+        (reasons.BACKSLASH_NEWLINE in layer.untrusted and not joined)
+        or walker.regrouped
+        or _unproven_arithmetic(
+            tree.root_node, walker.source,
+            map(_words_as_read, layer.invocations) if joined else layer.invocations, scan,
+        )
     ):
         walker.note_untrusted(reasons.UNPROVEN_ARITHMETIC)
     if any(_holds_substitution_text(a.value) for a in layer.assignments):

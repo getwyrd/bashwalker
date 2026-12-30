@@ -4,12 +4,16 @@ line without them and keeps where they were (#118)."""
 from __future__ import annotations
 
 import bisect
+import re
+from dataclasses import replace
 
 import tree_sitter
 
 from bashwalker import reasons
+from bashwalker.facts import Invocation, Word
 from bashwalker.grammar import _Scan, _escaped, _iter_nodes, parse_source
 from bashwalker.trust import _backtick_body, _heredoc_start, _kept_quotes
+from bashwalker.words import make_word
 
 # Where a backslash-newline stays text, or where the first tree may not show what bash
 # keeps (proposal 0002): with a continuation in one, the line is walked as written.
@@ -118,3 +122,20 @@ def _normalized(
     if kept or unclear or heredocs[0] != heredocs[1]:
         return reasons.UNREMOVED
     return joined, text, removed
+
+
+_BACKSLASH_PAIR = re.compile(r"\\(.)", re.S)
+
+
+def _words_as_read(invocation: Invocation) -> Invocation:
+    """``invocation``, from a line whose continuations were all removed (``_normalized``),
+    with them removed from its words' sources too, for checks that read a source."""
+
+    def as_read(word: Word) -> Word:
+        if "\\\n" not in word.source:
+            return word
+        return make_word(
+            _BACKSLASH_PAIR.sub(lambda m: "" if m[1] == "\n" else m[0], word.source)
+        )
+
+    return replace(invocation, words=tuple(map(as_read, invocation.words)))

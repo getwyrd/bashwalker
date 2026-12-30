@@ -113,6 +113,8 @@ PR number from the payload and posts a fixed comment. A change that adds an
   12), and the line stays untrusted. Where the first tree cannot show what bash keeps
   (a `=~` regex, a backtick substitution), the line is walked as written and gets its
   own reason; the scan runs on the line as written, so no reason is dropped.
+  The arithmetic checks read the joined line, a command's words included; a line walked as
+  written, where no join is proven, gets their reason outright (#241).
 - **Assignments to non-identifiers are flagged.** A `NAME=value` word whose name is not a
   bash identifier (`сurl=1 ls`, `1a=1 ls`), which bash runs as the command word, gives a
   non-empty `Walk.untrusted` (#57). So does such a word after a prefix the grammar split

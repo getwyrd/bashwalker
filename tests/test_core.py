@@ -3585,6 +3585,32 @@ def test_a_continuation_stays_in_what_is_shown_and_not_in_what_is_read():
     assert [w.text for w in walk.invocations[0].words] == ["printf", f"a{c}b"]
 
 
+@pytest.mark.parametrize("line", [
+    "ls -l \\\n  /tmp", "git push \\\n  origin main", "l\\\ns", "export A=\\\nb", "echo $((1 +\\\n 2))",
+])
+def test_a_continuation_alone_is_no_arithmetic(line):
+    """#241: the line stays untrusted, for the continuation only."""
+    assert bashwalker.walk(line).untrusted == (reasons.BACKSLASH_NEWLINE,)
+
+
+def test_a_continuation_does_not_hide_arithmetic():
+    """#241: wherever bash joins the line, the reason is the one the joined line gets.
+    (In single quotes a backslash-newline is text, and gives no reason.)"""
+    lines = {*ARITHMETIC_SINKS, *ARITHMETIC_UNPROVEN, "command >/dev/null let X",
+             "command >/dev/null printf ok", "declare A[1]=(x)y}", "OPTIND=$X", "coproc cat"}
+    checked = 0
+    for line in sorted(lines):
+        if "\\\n" in line or reasons.UNPROVEN_ARITHMETIC not in bashwalker.walk(line).untrusted:
+            continue
+        for i in range(len(line) + 1):
+            split = line[:i] + "\\\n" + line[i:]
+            untrusted = bashwalker.walk(split).untrusted
+            if reasons.BACKSLASH_NEWLINE in untrusted and line[i - 1 : i] != "\\":
+                assert reasons.UNPROVEN_ARITHMETIC in untrusted, split
+                checked += 1
+    assert checked > 1000
+
+
 def test_the_command_checks_read_the_words_the_walk_reports(monkeypatch):
     """#190: one reading of each command. A `[ … ]` test is not parsed a second time."""
     assert bashwalker.walk("unset A >/dev/null 'b[$(id)]'").untrusted

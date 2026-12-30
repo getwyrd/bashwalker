@@ -1259,7 +1259,7 @@ def _group_words(
         )
     if recovered and command.kind == "command":
         # `command >/dev/null let X`, `</x let X`: the command word is under the redirect.
-        before = [make_word(walker.written_span(*g)) for g in groups]
+        before = [make_word(walker.read_span(*g)) for g in groups]
         at = _skip_prefixes(before, _time_reserved(command.node))
         if at is None or at >= len(before):
             walker.regrouped = True

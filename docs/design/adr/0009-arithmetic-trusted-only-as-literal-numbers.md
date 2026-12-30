@@ -1,7 +1,7 @@
 ---
 created: 14.11.2026 12:00
 type: adr
-status: Proposed
+status: Accepted
 tags:
   - adr
   - security

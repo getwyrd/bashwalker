@@ -1,7 +1,7 @@
 ---
 created: 13.11.2026 02:25
 type: adr
-status: Proposed
+status: Accepted
 tags:
   - adr
   - process

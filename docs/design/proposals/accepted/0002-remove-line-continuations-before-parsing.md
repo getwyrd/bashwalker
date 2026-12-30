@@ -1,7 +1,7 @@
 ---
 created: 13.12.2026 04:00
 type: proposal
-status: draft
+status: accepted
 author: Eduard Ralph
 tracking-issue: 118
 supersedes:

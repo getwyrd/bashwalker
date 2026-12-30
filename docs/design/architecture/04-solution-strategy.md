@@ -33,7 +33,8 @@ or runs over its budget is refused (Rule 5, §8.4).
 | Hostile input as denial of service | Rule 5: size cap before parsing, parse time, work and depth budgets | §8.4 |
 | Lines that mean different things in different bash versions | **[OPEN]** Facts that hold for every bash version the caller names | Draft proposal 0001 |
 
-All five ADRs are Proposed.
+ADR-0007 to ADR-0010 are Accepted. ADR-0006 is still Proposed until the question of a parser
+of our own is settled (#246).
 
 ## 4.3 Build strategy
 

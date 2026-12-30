@@ -108,6 +108,12 @@ The test suite fails until its corpus has a line with that kind
 nothing in it: no `$`, backtick, glob, brace, tilde, `$'…'` or `$"…"`. The decoded text is
 what bash would see.
 
+One function, `_piece_at()`, knows bash's quoting: what a `\` escapes in and out of double
+quotes, and where `'…'` and `$'…'` end (#193). `lex_word()`, `word_parts()` and the scanners
+that check a word's text read their pieces from it. Each keeps its own rules for what a piece
+means and when to give up. The shared reader adds no precision: where a scanner is coarse, it
+stays coarse.
+
 `word_parts()` splits a word as written into `Word.parts` (#56): `WordPart`s in order, each
 a literal fragment or an unresolved part, with its source (the parts' sources join to the
 word's) and its quoting (`unquoted`, `single`, `double`, `ansi-c`, `locale`). A literal

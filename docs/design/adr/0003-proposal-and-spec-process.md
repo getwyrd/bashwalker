@@ -1,7 +1,8 @@
 ---
 created: 13.11.2026 02:25
 type: adr
-status: Accepted
+status: Superseded
+superseded-by: 0011
 tags:
   - adr
   - process

@@ -1,7 +1,7 @@
 ---
 created: 28.12.2026 11:39
 type: adr
-status: Proposed
+status: Accepted
 supersedes: 0003, 0004
 tags:
   - adr

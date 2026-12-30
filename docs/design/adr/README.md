@@ -57,16 +57,16 @@ frontmatter, and both sides of every supersession agree. Run
 | # | Title | Status |
 |---|-------|--------|
 | [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
-| [0002](0002-license-and-dco.md) | Apache License, Version 2.0 and DCO sign-off | Proposed |
-| [0003](0003-proposal-and-spec-process.md) | Proposal and specification process, lifecycle, and immutability | Accepted |
-| [0004](0004-supersession.md) | How a frozen document is superseded | Accepted |
-| [0005](0005-issue-priority-and-automated-triage.md) | Issue priority: severity and reach set P0–P3, applied by hand or by a bot | Proposed |
+| [0002](0002-license-and-dco.md) | Apache License, Version 2.0 and DCO sign-off | Accepted |
+| [0003](0003-proposal-and-spec-process.md) | Proposal and specification process, lifecycle, and immutability | Superseded by [0011](0011-approval-follows-implementation.md) |
+| [0004](0004-supersession.md) | How a frozen document is superseded | Superseded by [0011](0011-approval-follows-implementation.md) |
+| [0005](0005-issue-priority-and-automated-triage.md) | Issue priority: severity and reach set P0–P3, applied by hand or by a bot | Accepted |
 | [0006](0006-parse-with-pinned-tree-sitter-bash.md) | Parse with tree-sitter-bash, pinned exactly | Proposed |
-| [0007](0007-facts-only-no-policy.md) | Report facts only; policy belongs to the caller | Proposed |
-| [0008](0008-unproven-means-worst-case.md) | A fact not proven is reported as the worst case | Proposed |
-| [0009](0009-arithmetic-trusted-only-as-literal-numbers.md) | Arithmetic is trusted only when it is literal numbers | Proposed |
-| [0010](0010-options-that-change-reading-are-untrusted.md) | Options that change how bash reads the line make the tree untrusted | Proposed |
-| [0011](0011-approval-follows-implementation.md) | A design document is approved only once it is implemented | Proposed |
+| [0007](0007-facts-only-no-policy.md) | Report facts only; policy belongs to the caller | Accepted |
+| [0008](0008-unproven-means-worst-case.md) | A fact not proven is reported as the worst case | Accepted |
+| [0009](0009-arithmetic-trusted-only-as-literal-numbers.md) | Arithmetic is trusted only when it is literal numbers | Accepted |
+| [0010](0010-options-that-change-reading-are-untrusted.md) | Options that change how bash reads the line make the tree untrusted | Accepted |
+| [0011](0011-approval-follows-implementation.md) | A design document is approved only once it is implemented | Accepted |
 
 ## ADR candidates
 

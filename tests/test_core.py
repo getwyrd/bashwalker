@@ -3498,6 +3498,7 @@ REASON_LINES = {
     "WORDS_WITHOUT_COMMAND": "{ cat; } <a b",
     "COMMAND_NAME_SPLIT": "A=(x)y let X",
     "EMPTY_BRACES": "{}",
+    "BANG_JOINED": "!$x a",
     "RESERVED_WORD_COMMAND": "time ]]",
     "CLOSE_AS_COMMAND": "]] x",
     "COPROC": "! ! coproc cat",
@@ -3608,6 +3609,24 @@ def test_a_command_named_by_empty_braces_is_not_missed(command):
     "xargs -I{} ls {}", "((1))", "echo {}",
 ])
 def test_braces_the_grammar_reads_as_bash_does_stay_trusted(command):
+    assert bashwalker.walk(command).untrusted == (), command
+
+
+@pytest.mark.parametrize("command", [
+    '!"ls" a', "!'ls' a", "!$x a", "!${x} a", "!$(id) a", "!`id` a", "!$'ls'", "ls; !\"ls\" b",
+    "ls && !'ls'", "(!'ls')", "![ a ]", "!{ ls; }",
+    "!<(ls) a", "!>(ls) a",
+])
+def test_a_bang_joined_to_the_command_is_not_dropped(command):
+    """#257: bash runs a command whose name starts with `!`, or refuses the line."""
+    assert bashwalker.walk(command).untrusted, command
+
+
+@pytest.mark.parametrize("command", [
+    "! ls", '! "ls" a', "! $x a", "!\tls", "!ls a", "! [ a ]", "! (ls)", "ls !",
+    "ls '!'a !$x", "[ ! -f a ]", "! ls | cat", "! >f ls", "!>f ls", "!<f ls",
+])
+def test_a_bang_that_negates_stays_trusted(command):
     assert bashwalker.walk(command).untrusted == (), command
 
 

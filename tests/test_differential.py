@@ -152,6 +152,14 @@ def braces_command(rng: random.Random) -> str:
     return rng.choice([" && ", "; ", " | "]).join(parts)
 
 
+def joined_bang(rng: random.Random) -> str:
+    """`!` before a command, joined to it or not (#257)."""
+    name = rng.choice(NAMES)
+    command = f"!{rng.choice(['', '', ' '])}{rng.choice([name, repr(name), f'$v{name}', '$v'])}"
+    return rng.choice(["{0} {1}", "{0} {1}; {2}", "{2} && {0} {1}", "( {0} {1} )"]).format(
+        command, word(rng, 2), simple(rng, 2))
+
+
 def generated() -> list[str]:
     rng = random.Random(SEED)
     lines = [line(rng) for _ in range(LINES)]
@@ -166,6 +174,8 @@ def generated() -> list[str]:
     lines += [escaped_blank(blanks) for _ in range(max(LINES // 10, 20))]
     braces = random.Random(SEED + 5)
     lines += [braces_command(braces) for _ in range(max(LINES // 10, 20))]
+    bangs = random.Random(SEED + 6)
+    lines += [joined_bang(bangs) for _ in range(max(LINES // 10, 20))]
     return list(dict.fromkeys(lines))
 
 

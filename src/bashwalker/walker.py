@@ -189,6 +189,8 @@ class Walker:
         # Whether a command's words were put together from places where the grammar reads
         # another command: arithmetic in it is then not proven (`_unproven_arithmetic`).
         self.regrouped = False
+        # Where each `-` the grammar left out of the tree and the walk gave back is (#254).
+        self.dashes: set[int] = set()
         self.shell_of: list[Shell] = []
 
     @contextmanager
@@ -1141,6 +1143,7 @@ def _dropped_dashes(walker: Walker, command: _Command) -> list[tuple[int, int]]:
         floor = ends[before - 1][1] if before else command.node.start_byte
         if at >= floor and source[at] == 0x2D and _is_whole_word(source, at, at + 1):
             found.append((at, at + 1))
+            walker.dashes.add(at)
     return found
 
 
@@ -1850,12 +1853,44 @@ HANDLERS.update(
 )
 
 
+def _leaves_text_out(node: tree_sitter.Node, walker: Walker) -> bool:
+    """Whether ``node`` has text other than blanks between its children, which the grammar
+    skipped: the `\\ ` of `rm a \\ b`, or a `-` before a here-doc that the walk did not give
+    back (`A=1 - <<E` runs `-`). A here-doc body is read from the source, so the text before
+    and inside its node is no such text (#255)."""
+    source, children = walker.source, node.children
+    whole = node.parent is None  # blanks around a line are in no node, so is a `\\ ` there
+    if node.type == "heredoc_body" or not (children or whole):
+        return False
+    if (node.type == "heredoc_redirect" and node.start_byte < _redirect_start(node)
+            and node.start_byte not in walker.dashes):
+        return True  # `A=1 -<<E`: the `-` is in the operator's node
+    at = 0 if whole else node.start_byte
+    for child in children:
+        end = child.start_byte
+        if child.type == "heredoc_body":
+            line_end = source.find(b"\n", at, end)
+            end = end if line_end < 0 else line_end
+        if _is_skipped_text(source, at, end, walker.dashes):
+            return True
+        at = child.end_byte
+    return _is_skipped_text(source, at, len(source) if whole else node.end_byte, walker.dashes)
+
+
+def _is_skipped_text(source: bytes, start: int, end: int, given_back: set[int]) -> bool:
+    text = source[start:end].strip(b" \t\n")
+    return bool(text) and not (text == b"-" and source.index(b"-", start) in given_back)
+
+
 def _check_walk(tree: tree_sitter.Tree, walker: Walker) -> None:
     """Rule 2, on every classification: every named node visited exactly once, and one
-    invocation per simple command node and per `[ … ]` test."""
+    invocation per simple command node and per `[ … ]` test. A tree that leaves text of the
+    line out is untrusted (Rule 1)."""
     named = 0
     simple = 0
     for node in _iter_nodes(tree.root_node, walker.scan):
+        if _leaves_text_out(node, walker):
+            walker.note_untrusted(reasons.TEXT_NOT_IN_TREE)
         if not node.is_named:
             continue
         named += 1

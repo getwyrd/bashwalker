@@ -3442,6 +3442,7 @@ def test_core_keeps_the_names_callers_import():
 REASON_LINES = {
     "SYNTAX_ERROR": "cat <>f",
     "MISSING_TOKEN": "echo x 2>",
+    "TEXT_NOT_IN_TREE": "ls \\ x",
     "BACKSLASH_NEWLINE": "A=x\\\ny",
     "UNREMOVED": "printf %s `printf %s 'a\\\nb'`",
     "WORD_ACROSS_WHITESPACE": "inside [ ]",
@@ -3568,6 +3569,28 @@ def test_a_dash_before_a_heredoc_is_an_argument(line, words):
     heredoc = next(r for r in walk.redirects if r.kind == "heredoc_redirect")
     assert heredoc.start == line.index("3<<" if "3<<" in line else "<<")
     assert heredoc.display == line[heredoc.start:].split()[0]
+
+
+@pytest.mark.parametrize("command", [
+    "rm a \\ b", "rm \\ b", "rm a \\\tb", 'rm "a"\\ b', "rm 'a'\\ b", "rm $x\\ b", "rm \\  b",
+    "\\ ls x", "A=1 \\ ls", "x=\\ b ls", "echo $(rm a \\ b)", "cat <<E\n$(rm a \\ b)\nE",
+    "(rm a \\ b)", "rm a \\ - <<E\nx\nE",
+    "rm a -<<E \\ \nx\nE", "rm - <<E \\ \nx\nE", "rm - <<E \\ b\nx\nE",
+    # A `-` before a here-doc that is itself the command: no node of the tree has it.
+    "A=1 - <<E\nx\nE", "A=1 -<<E\nx\nE", ">f - <<E\nx\nE", "A=1 - <<E && ls\nx\nE",
+])
+def test_text_the_grammar_leaves_out_is_untrusted(command):
+    """#255: bash reads a word there that the walk does not report as bash reads it."""
+    assert reasons.TEXT_NOT_IN_TREE in bashwalker.walk(command).untrusted, command
+
+
+@pytest.mark.parametrize("command", [
+    "rm a\\ b", "rm a\\ \\ b", "rm x=\\ b", "rm 'a \\ b' \"a \\ b\"", "  ls\t a \n\n ls  \n",
+    "cat <<E\n\n  a \\ b\n$x c \\ d\n $y\n\nE", "cat <<'E'\n \\ b\nE", "ls # a \\ b\nls",
+    "case $x in (a) ls ;; esac", "for i in a b; do ls; done", "cat - <<E\nx\nE", "",
+])
+def test_text_the_walk_reads_elsewhere_is_not_left_out(command):
+    assert bashwalker.walk(command).untrusted == (), command
 
 
 def _threat_model_section(heading):

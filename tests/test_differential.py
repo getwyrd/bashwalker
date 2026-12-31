@@ -118,12 +118,25 @@ def bracket_test(rng: random.Random) -> str:
     return rng.choice([test, f"{test} && {simple(rng, 2)}", f"if {test}; then {simple(rng, 2)}; fi"])
 
 
+def operator_argument(rng: random.Random) -> str:
+    """A command with a test's operator among its arguments: the grammar may read what
+    follows the operator as a regex, up to a later `)`, `]` or `}`."""
+    parts = [rng.choice(NAMES)] + [word(rng, 2) for _ in range(rng.randrange(3))]
+    parts.insert(rng.randrange(1, len(parts) + 1), rng.choice(["==", "=~", "=", "!="]))
+    body = " ".join(parts)
+    if rng.random() < 0.7:
+        body += f"{rng.choice(['; ', ' && ', ' || ', ' | ', chr(10)])}{simple(rng, 2)}"
+    return rng.choice([body, f"{body} ]", f"{body} }}", f"({body})", f"x=$({body})", f'echo "$({body})"', f"cat <({body})"])
+
+
 def generated() -> list[str]:
     rng = random.Random(SEED)
     lines = [line(rng) for _ in range(LINES)]
     # From their own stream, so adding them leaves the lines above unchanged.
     tests = random.Random(SEED + 1)
     lines += [bracket_test(tests) for _ in range(max(LINES // 10, 20))]
+    operators = random.Random(SEED + 2)
+    lines += [operator_argument(operators) for _ in range(max(LINES // 10, 20))]
     return list(dict.fromkeys(lines))
 
 

@@ -105,6 +105,9 @@ PR number from the payload and posts a fixed comment. A change that adds an
   quotes there, so `` `echo "\$HOME"` `` expands `$HOME` (#122).
   A lone `$` before a blank, which the grammar joins to the next word, is flagged too:
   `<<<$ echo ran` runs `echo` (#143).
+  So is what follows an argument `==` or `=~` where the grammar reads it as a regex, up to a
+  later `)`, `]` or `}`: `(echo == a; touch x)` and `echo == a; touch x ]` run `touch`
+  (#250).
 - **Redirect words bash reads otherwise are flagged.** A word after a close (`>&-`,
   `<&-`), which has no target (`0>&- y` passes `y`), and a descriptor after an escaped
   metacharacter (`\;0>&-` is the word `;0` and a close of stdout) give a non-empty

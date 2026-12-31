@@ -36,7 +36,9 @@ before 0.3.1 can report the wrong stdin for a command after a pipeline of three 
 stages (`a | b | c && d`) or after a here-doc's command (#205), and for the commands after a
 redirect that moves descriptor 0 away, `: 3<&0-` (#206). Versions before 0.4.0 can hang on a
 short line, such as `[ a =~ b ]|` repeated 30 times (#226), and raise a `UnicodeDecodeError`
-for a lone surrogate inside `[[ … ]]` (#214). Use 0.4.0 or later.
+for a lone surrogate inside `[[ … ]]` (#214). Versions before 0.4.1 can hide a command in a
+trusted line after an argument `==` or `=~`, as in `(echo == a; cmd)` (#250). Use 0.4.1 or
+later.
 
 The threat model (assets, trust boundaries, adversaries and the attacks the project must
 withstand) is maintained with the design documentation: see

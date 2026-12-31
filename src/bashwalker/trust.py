@@ -334,6 +334,13 @@ def _untrusted_features(
             note(reasons.WORD_ACROSS_WHITESPACE)
         if _dollar_read_across_blank(node):
             note(reasons.DOLLAR_JOINED)
+        if (node.type == "regex" and node.parent is not None
+                and node.parent.type in SIMPLE_KINDS):
+            # `(echo == a; touch x)`, `echo == a; touch x ]`: the grammar may read what
+            # follows an argument `==` or `=~` as one regex, up to a later `)`, `]` or `}`,
+            # so `touch x` is in no node and bash runs it. Every such regex is flagged, also
+            # one that is a single word (`(echo == a)`): a coarse rule that fails closed (#250).
+            note(reasons.OPERATOR_ARGUMENT)
         if node.type in SIMPLE_KINDS and _joined_across_lines(node):
             note(reasons.COMMAND_ACROSS_LINES)
         if _bracket_redirects(node, scan):

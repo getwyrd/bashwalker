@@ -3446,6 +3446,7 @@ REASON_LINES = {
     "UNREMOVED": "printf %s `printf %s 'a\\\nb'`",
     "WORD_ACROSS_WHITESPACE": "inside [ ]",
     "DOLLAR_JOINED": "<$ cat x",
+    "OPERATOR_ARGUMENT": "(echo == a; ls)",
     "COMMAND_ACROSS_LINES": "A=1 <x\nls",
     "REDIRECT_ACROSS_LINES": "cat >\ny",
     "CONSTRUCT_WORD_SPLIT": "for f in x\ry; do :; done",
@@ -3516,6 +3517,34 @@ def test_every_reason_has_a_line_that_gives_it():
     assert len(set(named.values())) == len(named)
     for name, line in REASON_LINES.items():
         assert named[name] in bashwalker.walk(line).untrusted, name
+
+
+@pytest.mark.parametrize("command", [
+    "(echo == a; touch x)", "(echo =~ a; touch x)", "(echo a == b && touch x)",
+    "(echo == a | touch x)", "(echo == a & touch x)", "(echo == a\ntouch x)",
+    "(echo ==; touch x)", "(test a == a; touch x)", "(A=1 echo == a; touch x)",
+    "(! echo == a; touch x)", "{ (echo == a; touch x); }", "(cat <<<a == b; touch x)",
+    "x=$(echo == a; touch x)", 'echo "$(echo == a; touch x)"', "cat <(echo == a; touch x)",
+    "echo ${v:-$(echo == a; touch x)}", "cat <<E\n$(echo == a; touch x)\nE",
+    "(echo a; echo == b >x)", "(echo a == b c)", "echo == a; touch x ]",
+    "echo == a; touch x }", "echo ==;touch x ]", "echo =~ % & touch x }",
+])
+def test_a_command_after_an_operator_argument_is_not_hidden(command):
+    """#250: the grammar may read what follows an argument `==` or `=~` as a regex, up to a
+    later `)`, `]` or `}`."""
+    assert reasons.OPERATOR_ARGUMENT in bashwalker.walk(command).untrusted, command
+
+
+@pytest.mark.parametrize("command", [
+    "echo == a; touch x", "echo =~ a; touch x", "(echo = a; touch x)", "(echo != a; touch x)",
+    "(echo a==b; touch x)", "(echo '==' a; touch x)", "(echo '== a'; touch x)",
+    "([ a == b ]; touch x)", "([ a =~ b ]; touch x)", "([[ a == b ]]; touch x)",
+    "([[ a =~ b ]] && touch x)", "x=$([[ a =~ b ]] && touch x)", "echo ${v/==/a}; touch x",
+])
+def test_an_operator_the_grammar_reads_as_bash_does_stays_trusted(command):
+    walk = bashwalker.walk(command)
+    assert walk.untrusted == (), command
+    assert ["touch", "x"] in [[w.text for w in i.words] for i in walk.invocations], command
 
 
 def _threat_model_section(heading):

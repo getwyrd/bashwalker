@@ -76,6 +76,7 @@ WORDS_WITHOUT_COMMAND = "words after a redirect target with no command to take t
 
 # What a command is
 COMMAND_NAME_SPLIT = "command name the parser took from the word before it"
+EMPTY_BRACES = "{}, which bash reads as a word and the parser as an empty group"
 RESERVED_WORD_COMMAND = "reserved word the parser took for a command name"
 CLOSE_AS_COMMAND = "]] as a command name, a reserved word in bash"
 COPROC = "coproc, whose command runs in a subshell the walker does not model"

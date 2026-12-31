@@ -30,6 +30,7 @@ from bashwalker.grammar import (
     _iter_nodes,
     _joined_across_lines,
     _lenient,
+    _metachar_or_edge,
     _opening,
     _quoted_heredoc,
     _unescaped_metachar,
@@ -333,6 +334,13 @@ def _untrusted_features(
                 and node.parent.type == "pipeline" and node.prev_sibling is not None):
             # bash takes `!` only where a pipeline starts: `a | ! b` is a syntax error.
             note(reasons.BANG_AFTER_PIPE)
+        if node.type == "negated_command":
+            end = node.children[0].end_byte
+            if not _metachar_or_edge(source, end) or source[end : end + 2] in (b"<(", b">("):
+                # `!"ls" a`: bash takes `!` as the reserved word only when it stands alone,
+                # so it runs `!ls`; the grammar reads a negated `ls` (#257). A process
+                # substitution is part of the word too (`!<(ls)`).
+                note(reasons.BANG_JOINED)
         if node.type == "word" and re.search(rb"(?<!\\)[ \t\n]", node.text):
             # An unquoted word cannot hold unescaped whitespace: the grammar read two
             # words as one (`inside [ ]` gives the single word "[ ]").

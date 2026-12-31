@@ -114,6 +114,8 @@ PR number from the payload and posts a fixed comment. A change that adds an
   nodes gives a non-empty `Walk.untrusted`: the escaped blank of `rm a \ b` (#255).
 - **An empty brace group is flagged.** `{}` is a word to bash, which runs a command of that
   name (#256).
+- **A `!` joined to the command is flagged.** `!"ls" a` runs `!ls`; the grammar reads a
+  negated `ls` (#257).
 - **Redirect words bash reads otherwise are flagged.** A word after a close (`>&-`,
   `<&-`), which has no target (`0>&- y` passes `y`), and a descriptor after an escaped
   metacharacter (`\;0>&-` is the word `;0` and a close of stdout) give a non-empty

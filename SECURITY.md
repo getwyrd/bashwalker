@@ -37,8 +37,11 @@ stages (`a | b | c && d`) or after a here-doc's command (#205), and for the comm
 redirect that moves descriptor 0 away, `: 3<&0-` (#206). Versions before 0.4.0 can hang on a
 short line, such as `[ a =~ b ]|` repeated 30 times (#226), and raise a `UnicodeDecodeError`
 for a lone surrogate inside `[[ … ]]` (#214). Versions before 0.4.1 can hide a command in a
-trusted line after an argument `==` or `=~`, as in `(echo == a; cmd)` (#250). Use 0.4.1 or
-later.
+trusted line after an argument `==` or `=~`, as in `(echo == a; cmd)` (#250). Versions
+before 0.4.2 can, in a trusted line, miss a command named `{}` (#256), drop the `!` from a
+command such as `!"ls"` (#257), drop the blank from a word that starts with an escaped one,
+as in `rm a \ b` (#255), and drop an argument `-` right before a here-doc, as in
+`cat - <<E` (#254). Use 0.4.2 or later.
 
 The threat model (assets, trust boundaries, adversaries and the attacks the project must
 withstand) is maintained with the design documentation: see

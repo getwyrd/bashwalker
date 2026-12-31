@@ -269,15 +269,11 @@ inputs that hold control characters in refused lines (`test_refusals_never_quote
   releases older than 5.0 will not be supported. Draft proposal 0001
   (#27) designs support for several versions. When it is implemented, the caller's statement
   of which bash runs the line becomes a trusted input, and this section gains an entry for it.
-- **Known misreads in the latest release, 0.4.1.** In a trusted tree, 0.4.1 gives a wrong fact
-  for these lines:
+- **Known misreads in the latest release, 0.4.2.** In a trusted tree, 0.4.2 gives a wrong fact
+  for this line:
 
   | Issue | Example | What bash does |
   |---|---|---|
-  | #254 | `cat - <<E` | Passes `-`; the walk reports `cat` with no argument |
-  | #255 | `rm a \ b` | Passes ` b`, with the blank; the walk reports `b` |
-  | #256 | `{}; ls` | Runs a program named `{}`; the walk reports only `ls` |
-  | #257 | `!"ls" a` | Runs `!ls`; the walk reports `ls` as the command |
   | #258 | `echo ${v:-$((1))}` | Computes a number; the walk also reports a command `1` |
 
 - **Known misreads on `main`:** #258.

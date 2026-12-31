@@ -135,6 +135,15 @@ def dash_before_heredoc(rng: random.Random) -> str:
     return f"{simple(rng, 2)} -{after}{rng.choice([' ', ''])}<<E\n{rng.choice(PLAIN)}\nE"
 
 
+def escaped_blank(rng: random.Random) -> str:
+    """A word with an escaped blank at its start or after a quoted part, which the grammar
+    may leave out of the tree (#255)."""
+    words = [rng.choice(NAMES)] + [word(rng, 2) for _ in range(rng.randrange(3))]
+    escaped = rng.choice(["", "", "'q'", '"q"', "$v", "q"]) + rng.choice(["\\ ", "\\\t"])
+    words.insert(rng.randrange(len(words) + 1), escaped + rng.choice(PLAIN))
+    return " ".join(words)
+
+
 def generated() -> list[str]:
     rng = random.Random(SEED)
     lines = [line(rng) for _ in range(LINES)]
@@ -145,6 +154,8 @@ def generated() -> list[str]:
     lines += [operator_argument(operators) for _ in range(max(LINES // 10, 20))]
     dashes = random.Random(SEED + 3)
     lines += [dash_before_heredoc(dashes) for _ in range(max(LINES // 10, 20))]
+    blanks = random.Random(SEED + 4)
+    lines += [escaped_blank(blanks) for _ in range(max(LINES // 10, 20))]
     return list(dict.fromkeys(lines))
 
 

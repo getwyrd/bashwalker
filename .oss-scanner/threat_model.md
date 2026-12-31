@@ -110,6 +110,8 @@ PR number from the payload and posts a fixed comment. A change that adds an
   (#250).
 - **A `-` before a here-doc is an argument.** The grammar leaves it out of the tree or reads it
   as part of the operator; the walk gives it back (`python3 - <<E`, `cat a -<<E`, #254).
+- **Text in no node is flagged.** Anything but blanks that the grammar leaves out between two
+  nodes gives a non-empty `Walk.untrusted`: the escaped blank of `rm a \ b` (#255).
 - **Redirect words bash reads otherwise are flagged.** A word after a close (`>&-`,
   `<&-`), which has no target (`0>&- y` passes `y`), and a descriptor after an escaped
   metacharacter (`\;0>&-` is the word `;0` and a close of stdout) give a non-empty

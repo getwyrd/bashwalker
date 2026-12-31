@@ -7,6 +7,7 @@ release. A new one needs a line in ``REASON_LINES`` of ``tests/test_core.py``.
 # The parse
 SYNTAX_ERROR = "syntax error"
 MISSING_TOKEN = "missing token"
+TEXT_NOT_IN_TREE = "text the parser left out of the tree"
 BACKSLASH_NEWLINE = "backslash-newline"
 UNREMOVED = "backslash-newline the walker could not remove"
 WORD_ACROSS_WHITESPACE = "word the parser read across whitespace"

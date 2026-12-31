@@ -1121,6 +1121,29 @@ def _give_back_pieces(walker: Walker, command: _Command) -> None:
             walker.herestring_ends[r.id] = command.tails[r.id][-1].end_byte
 
 
+def _dropped_dashes(walker: Walker, command: _Command) -> list[tuple[int, int]]:
+    """Each argument `-` that the grammar leaves out of the tree because a here-doc follows
+    (`cat - <<E`, also `cat - 2>f <<E`) or reads as part of the operator (`cat a -<<E`), as
+    (start, end): a `-` that is a whole word right before a redirect of the command and is
+    in none of its other parts (#254)."""
+    if not command.has_name and command.keyword is None:
+        return []
+    keyword = [command.keyword] if command.keyword is not None else []
+    parts = keyword + command.words + command.prefix + command.others + command.redirects
+    ends = sorted((n.start_byte, n.end_byte) for n in parts)
+    source, found = walker.source, []
+    for r in command.redirects:
+        start = _redirect_start(r)
+        at = start - 1
+        while at >= 0 and source[at] in b" \t":
+            at -= 1
+        before = bisect.bisect_left(ends, (r.start_byte, 0))
+        floor = ends[before - 1][1] if before else command.node.start_byte
+        if at >= floor and source[at] == 0x2D and _is_whole_word(source, at, at + 1):
+            found.append((at, at + 1))
+    return found
+
+
 def _find_the_command(walker: Walker, command: _Command) -> None:
     """The tree's command name is not the command bash runs. The words below are
     recovered as well as they can be, but every check that reads the command from the tree
@@ -1292,8 +1315,9 @@ def _simple(walker: Walker, node, ctx: Ctx, depth: int, bound: tuple = ()) -> No
         records, stdin = _perform_redirects(
             walker, command.redirects, replace(ctx, command_stdin=ctx.stdin), depth
         )
-    # Words the grammar put after a redirect target are the command's (`cat <a b`).
-    recovered: list[tuple[int, int]] = []
+    # Words the grammar put after a redirect target are the command's (`cat <a b`), and so
+    # is a `-` it left out.
+    recovered = _dropped_dashes(walker, command)
     for record in records:
         recovered.extend(walker.operands.pop(id(record), ()))
     late: list[_Part] = []  # what those words assign
@@ -1548,6 +1572,15 @@ def _display_start(node, descriptor: str | None, operator_start: int) -> int:
     return node.start_byte - len(descriptor.encode("utf-8", "surrogatepass"))
 
 
+def _redirect_start(node: tree_sitter.Node) -> int:
+    """Where a redirect starts. The grammar reads the `-` of `cat a -<<E` as part of the
+    operator; it is a word of the command (#254)."""
+    first = node.children[0] if node.children else node
+    if first.type in ("<<", "<<-") and first.text[:1] == b"-":
+        return first.end_byte - len(first.type)
+    return node.start_byte
+
+
 def _operator(node) -> str:
     for child in node.children:
         if not child.is_named and child.type in REDIRECT_OPERATORS:
@@ -1740,11 +1773,12 @@ def _heredoc_redirect(walker: Walker, node, ctx, depth, bound=()) -> list[Redire
         output=False,
         feed=feed,
         display=walker.written_span(
-            _display_start(node, descriptor, op_node.start_byte), op_node.end_byte
+            _redirect_start(node) if descriptor is None
+            else _display_start(node, descriptor, op_node.start_byte), op_node.end_byte
         )
         + (walker.written(delimiter) if delimiter else ""),
         heredoc_operator=True,
-        start=walker.position(node.start_byte),
+        start=walker.position(_redirect_start(node)),
     )
     if argument_nodes:
         arguments = [_span(word) for word in _join_touching(argument_nodes)]

@@ -108,6 +108,8 @@ PR number from the payload and posts a fixed comment. A change that adds an
   So is what follows an argument `==` or `=~` where the grammar reads it as a regex, up to a
   later `)`, `]` or `}`: `(echo == a; touch x)` and `echo == a; touch x ]` run `touch`
   (#250).
+- **A `-` before a here-doc is an argument.** The grammar leaves it out of the tree or reads it
+  as part of the operator; the walk gives it back (`python3 - <<E`, `cat a -<<E`, #254).
 - **Redirect words bash reads otherwise are flagged.** A word after a close (`>&-`,
   `<&-`), which has no target (`0>&- y` passes `y`), and a descriptor after an escaped
   metacharacter (`\;0>&-` is the word `;0` and a close of stdout) give a non-empty

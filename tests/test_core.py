@@ -3547,6 +3547,29 @@ def test_an_operator_the_grammar_reads_as_bash_does_stays_trusted(command):
     assert ["touch", "x"] in [[w.text for w in i.words] for i in walk.invocations], command
 
 
+@pytest.mark.parametrize("line, words", [
+    ("cat - <<E", ["cat", "-"]), ("cat a - <<E", ["cat", "a", "-"]),
+    ("cat a -<<E", ["cat", "a", "-"]), ("cat - - <<E", ["cat", "-", "-"]),
+    ("cat -\t<<E", ["cat", "-"]), ("cat - 2>f 3<g <<E", ["cat", "-"]),
+    ("cat >f - <<E", ["cat", "-"]), ("cat >f a - <<E", ["cat", "a", "-"]),
+    ("cat - 3<<E", ["cat", "-"]), ("A=1 cat - <<E", ["cat", "-"]),
+    ("ls | cat - <<E", ["cat", "-"]), ("cat - <<E b", ["cat", "-", "b"]),
+    ("export - <<E", ["export", "-"]), ("cat - <<'E'", ["cat", "-"]),
+    # What the grammar keeps is not given twice.
+    ("cat - a <<E", ["cat", "-", "a"]), ("cat a- <<E", ["cat", "a-"]),
+    ("cat 'a'-<<E", ["cat", "a-"]), ("cat '-' <<E", ["cat", "-"]),
+    ("cat <<E -", ["cat", "-"]), ("- <<E", ["-"]), ("cat >- <<E", ["cat"]),
+])
+def test_a_dash_before_a_heredoc_is_an_argument(line, words):
+    """#254: the grammar leaves it out of the tree, or reads it as part of the operator."""
+    walk = bashwalker.walk(f"{line}\nx\nE")
+    assert walk.untrusted == ()
+    assert [w.text for w in walk.invocations[-1].words] == words
+    heredoc = next(r for r in walk.redirects if r.kind == "heredoc_redirect")
+    assert heredoc.start == line.index("3<<" if "3<<" in line else "<<")
+    assert heredoc.display == line[heredoc.start:].split()[0]
+
+
 def _threat_model_section(heading):
     docs = Path(__file__).parents[1] / "docs"
     if not docs.is_dir():

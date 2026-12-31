@@ -129,6 +129,12 @@ def operator_argument(rng: random.Random) -> str:
     return rng.choice([body, f"{body} ]", f"{body} }}", f"({body})", f"x=$({body})", f'echo "$({body})"', f"cat <({body})"])
 
 
+def dash_before_heredoc(rng: random.Random) -> str:
+    """A `-` before a here-doc, which the grammar leaves out of the tree (#254)."""
+    after = f" {rng.choice(['2>f', '<f'])}" if rng.random() < 0.2 else ""
+    return f"{simple(rng, 2)} -{after}{rng.choice([' ', ''])}<<E\n{rng.choice(PLAIN)}\nE"
+
+
 def generated() -> list[str]:
     rng = random.Random(SEED)
     lines = [line(rng) for _ in range(LINES)]
@@ -137,6 +143,8 @@ def generated() -> list[str]:
     lines += [bracket_test(tests) for _ in range(max(LINES // 10, 20))]
     operators = random.Random(SEED + 2)
     lines += [operator_argument(operators) for _ in range(max(LINES // 10, 20))]
+    dashes = random.Random(SEED + 3)
+    lines += [dash_before_heredoc(dashes) for _ in range(max(LINES // 10, 20))]
     return list(dict.fromkeys(lines))
 
 

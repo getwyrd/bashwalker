@@ -144,6 +144,14 @@ def escaped_blank(rng: random.Random) -> str:
     return " ".join(words)
 
 
+def braces_command(rng: random.Random) -> str:
+    """`{}` as a command or an argument, alone or next to others (#256)."""
+    braces = rng.choice(["{}", "{}", f"{rng.choice(NAMES)} {{}}", "{} >f"])
+    parts = [braces] + [simple(rng, 2) for _ in range(rng.randrange(3))]
+    rng.shuffle(parts)
+    return rng.choice([" && ", "; ", " | "]).join(parts)
+
+
 def generated() -> list[str]:
     rng = random.Random(SEED)
     lines = [line(rng) for _ in range(LINES)]
@@ -156,6 +164,8 @@ def generated() -> list[str]:
     lines += [dash_before_heredoc(dashes) for _ in range(max(LINES // 10, 20))]
     blanks = random.Random(SEED + 4)
     lines += [escaped_blank(blanks) for _ in range(max(LINES // 10, 20))]
+    braces = random.Random(SEED + 5)
+    lines += [braces_command(braces) for _ in range(max(LINES // 10, 20))]
     return list(dict.fromkeys(lines))
 
 

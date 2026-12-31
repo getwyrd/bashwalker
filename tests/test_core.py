@@ -3497,6 +3497,7 @@ REASON_LINES = {
     "REDIRECT_TARGET_START": "cat > \r /dev/null",
     "WORDS_WITHOUT_COMMAND": "{ cat; } <a b",
     "COMMAND_NAME_SPLIT": "A=(x)y let X",
+    "EMPTY_BRACES": "{}",
     "RESERVED_WORD_COMMAND": "time ]]",
     "CLOSE_AS_COMMAND": "]] x",
     "COPROC": "! ! coproc cat",
@@ -3590,6 +3591,23 @@ def test_text_the_grammar_leaves_out_is_untrusted(command):
     "case $x in (a) ls ;; esac", "for i in a b; do ls; done", "cat - <<E\nx\nE", "",
 ])
 def test_text_the_walk_reads_elsewhere_is_not_left_out(command):
+    assert bashwalker.walk(command).untrusted == (), command
+
+
+@pytest.mark.parametrize("command", [
+    "{}", "{}; ls", "ls && {}", "ls | {}", "{} >f", "({})", "{ {}; }", "f() { {}; }",
+    "echo $({})", "if ls; then {}; fi",
+])
+def test_a_command_named_by_empty_braces_is_not_missed(command):
+    """#256: bash reads `{}` as a word, the grammar as a group with no command."""
+    assert reasons.EMPTY_BRACES in bashwalker.walk(command).untrusted, command
+
+
+@pytest.mark.parametrize("command", [
+    "find . -exec ls {} +", "find . -exec ls {} \\;", "{ ls; }", "{ ls; } >f", "f() { ls; }",
+    "xargs -I{} ls {}", "((1))", "echo {}",
+])
+def test_braces_the_grammar_reads_as_bash_does_stay_trusted(command):
     assert bashwalker.walk(command).untrusted == (), command
 
 

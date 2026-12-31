@@ -324,6 +324,11 @@ def _untrusted_features(
             note(reasons.HEREDOC_BACKTICK)
         if not node.is_named and node.type == "<<-":
             note(reasons.HEREDOC_DASH)
+        if (node.type == "compound_statement" and not _is_arithmetic(node)
+                and all(c.type == "comment" for c in node.named_children)):
+            # `{}; ls`: bash runs a command named `{}`; the grammar reads a group with
+            # nothing in it, so no invocation reports the command (#256).
+            note(reasons.EMPTY_BRACES)
         if (node.type == "negated_command" and node.parent is not None
                 and node.parent.type == "pipeline" and node.prev_sibling is not None):
             # bash takes `!` only where a pipeline starts: `a | ! b` is a syntax error.
